@@ -82,6 +82,7 @@ export function createInvageTools(): AgentTool[] {
     createFinancialScriptTool(),
     ...createCalculationTools(),
     createListBrokerAccountsTool(),
+    createInspectBrokerHelpTool(),
     ...createPlaybookTools(),
     ...createHouseholdReadTools(),
     ...createProjectionReadTools(),

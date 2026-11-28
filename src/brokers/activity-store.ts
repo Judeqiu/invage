@@ -52,3 +52,24 @@ export async function captureFetchedBrokerActivity(userId: string, scope: Broker
     await captureBrokerActivity(userId,scope,attachment,`${sourceRef}:history:${index}`);
   }
 }
+
+/** Historical attachments are linked to their exact sync, even when report bytes recur in a later sync. */
+export async function readBrokerHistoryReports(userId: string, scope: BrokerActivityScope, runId?: string) {
+  if (!isBooksEnabled()) return [];
+  return withHouseholdTx(userId, async client => {
+    const { rows } = await client.query<{ run_id: string; body: Buffer }>(`WITH reports AS (
+      SELECT split_part(r.source_ref, ':', 2) AS run_id, r.source_ref, r.captured_at, r.document_id
+      FROM broker_source_receipts r JOIN broker_source_documents d
+        ON d.household_id = r.household_id AND d.id = r.document_id
+      WHERE d.household_id = $1::uuid AND d.broker_id = $2 AND d.channel = $3 AND d.account_id = $4
+        AND d.kind = 'xml' AND split_part(r.source_ref, ':', 1) = 'sync'
+        AND split_part(r.source_ref, ':', 3) = 'history'
+        AND ($5::text IS NULL OR split_part(r.source_ref, ':', 2) = $5)
+    ), latest_run AS (
+      SELECT run_id FROM reports ORDER BY captured_at DESC, run_id DESC LIMIT 1
+    ) SELECT reports.run_id, d.body FROM reports JOIN latest_run USING (run_id)
+      JOIN broker_source_documents d ON d.household_id = $1::uuid AND d.id = reports.document_id
+      ORDER BY reports.source_ref`, [userId, scope.brokerId, scope.channel, scope.accountId, runId ?? null]);
+    return rows;
+  });
+}

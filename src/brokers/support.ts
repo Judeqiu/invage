@@ -6,9 +6,11 @@ import { assertUserId, resolveDataRoot } from 'utarus';
 import { PEER_CATALOG } from '../agents/roster.js';
 import { FlexHttpError } from '../ibkr/flex-client.js';
 import { FlexProtocolError } from '../ibkr/flex-parse.js';
+import { flexTradeIsOption } from '../ibkr/flex-trade-values.js';
 import { brokerRawDataFile, fetchRawData } from '../raw-data/store.js';
 import type { InvestorState } from '../state/portfolio-state.js';
 import { publicBrokerAccounts, readBrokerAccountModel } from './accounts.js';
+import { readBrokerHistoryReports } from './activity-store.js';
 import { BROKER_CATALOG } from './catalog.js';
 import { redactSecrets } from './connections.js';
 import { BrokerHttpError } from './errors.js';
@@ -19,6 +21,8 @@ export type BrokerHelpScope = { connectionId: unknown; runId?: unknown; actionUn
   | { sourceId: unknown } | { brokerId: unknown };
 export type BrokerHelpOperation = 'setup' | 'save_access' | 'discover_accounts' | 'create_account' |
   'save_account' | 'check_token' | 'create_token' | 'preview' | 'sync' | 'full_sync';
+type BrokerHelpAttempt = { error?: unknown; privateInput?: unknown; raw?: Buffer; runId?: string; discoveredAccounts?: number;
+  notices?: string[]; historyDeferred?: boolean };
 
 function bindingFingerprint(conn: Parameters<typeof brokerSyncBinding>[0]) {
   return createHash('sha256').update(brokerSyncBinding(conn)).digest('hex');
@@ -33,15 +37,20 @@ function receiptPath(userId: string, id: string) {
 function responseShape(brokerId: string, raw: Buffer, accountId?: string) {
   const text = raw.toString('utf8');
   if (brokerId === 'ibkr') {
-    const sections = { OpenPositions: 0, CashReport: 0, EquitySummaryInBase: 0 };
+    const sections = { OpenPositions: 0, CashReport: 0, EquitySummaryInBase: 0, Trades: 0 };
     const cash = { rows: 0, withCurrency: 0, withEndingCash: 0 };
     const positions = { rows: 0, withPosition: 0, withQuantity: 0, optionRows: 0, optionsWithMultiplier: 0 };
+    const trades = { optionRows: 0, executionRows: 0, missingLevelOfDetail: 0, missingTradeId: 0, missingDateTime: 0 };
     try {
       const parser = new SaxesParser();
+      parser.on('doctype', () => { throw new Error('Flex XML must not contain DOCTYPE'); });
       let statements = 0;
       let matchingStatements = 0;
       let include = !accountId;
+      const path: string[] = [];
       parser.on('opentag', ({ name, attributes }) => {
+        const parent = path.at(-1);
+        path.push(name);
         if (name === 'FlexStatement') {
           statements++;
           include = !accountId || attributes.accountId === accountId;
@@ -61,11 +70,24 @@ function responseShape(brokerId: string, raw: Buffer, accountId?: string) {
             positions.optionRows++;
             if (attributes.multiplier?.trim()) positions.optionsWithMultiplier++;
           }
+        } else if (name === 'Trade' && parent === 'Trades' &&
+            (!attributes.accountId || !accountId || attributes.accountId === accountId) && flexTradeIsOption(attributes)) {
+          trades.optionRows++;
+          const level = attributes.levelOfDetail;
+          if (level === 'EXECUTION') trades.executionRows++;
+          if (!level?.trim()) trades.missingLevelOfDetail++;
+          if (level === 'EXECUTION' || !level?.trim()) {
+            if (!attributes.tradeID?.trim()) trades.missingTradeId++;
+            if (!attributes.dateTime?.trim()) trades.missingDateTime++;
+          }
         }
       });
-      parser.on('closetag', ({ name }) => { if (name === 'FlexStatement') include = !accountId; });
+      parser.on('closetag', ({ name }) => {
+        path.pop();
+        if (name === 'FlexStatement') include = !accountId;
+      });
       parser.write(text).close();
-      return { format: 'XML', statements, matchingStatements, sections, cash, positions };
+      return { format: 'XML', statements, matchingStatements, sections, cash, positions, trades };
     } catch {
       return { format: 'unreadable XML' };
     }
@@ -112,9 +134,8 @@ function stringValues(value: unknown): string[] {
     ? Object.values(value).flatMap(stringValues) : [];
 }
 
-export function recordBrokerHelp(state: InvestorState, scope: BrokerHelpScope, operation: BrokerHelpOperation,
-  attempt?: { error?: unknown; privateInput?: unknown; raw?: Buffer; runId?: string; discoveredAccounts?: number;
-    notices?: string[]; historyDeferred?: boolean }) {
+function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operation: BrokerHelpOperation,
+  attempt?: BrokerHelpAttempt) {
   const model = readBrokerAccountModel(state);
   const connectionId = 'connectionId' in scope && typeof scope.connectionId === 'string' ? scope.connectionId : undefined;
   const conn = connectionId && Object.hasOwn(model.connections, connectionId) ? model.connections[connectionId] : undefined;
@@ -128,7 +149,8 @@ export function recordBrokerHelp(state: InvestorState, scope: BrokerHelpScope, o
 
   const owner = state.user.id;
   const view = conn && publicBrokerAccounts(state).connections.find(account => account.id === connectionId);
-  const requestedRun = 'runId' in scope ? scope.runId : attempt?.runId;
+  const explicitRun = 'runId' in scope ? scope.runId : undefined;
+  const requestedRun = explicitRun === undefined ? attempt?.runId : explicitRun;
   if (requestedRun !== undefined && (!conn || typeof requestedRun !== 'string')) return null;
   const currentAccount = !!view && !attempt && requestedRun === undefined;
   const lastSync = view?.last_sync;
@@ -182,19 +204,68 @@ export function recordBrokerHelp(state: InvestorState, scope: BrokerHelpScope, o
     sync,
     historyCoverage: currentAccount && view?.history_sync ? {
       status: view.history_sync.status, from: view.history_sync.from, through: view.history_sync.through,
-      historicalImported: view.history_sync.historical_imported, fees: view.history_sync.fees,
+      mode: view.history_sync.mode, fees: view.history_sync.fees,
     } : undefined,
     snapshotDeferred: currentSync?.snapshot_deferred,
     historyDeferred: attempt?.historyDeferred,
     importNotices: (attempt?.notices ?? currentSync?.not_imported)?.map(clean),
     remoteResponse,
   };
+  return { facts, ...(conn && { connectionId, binding: bindingFingerprint(conn) }), currentAccount,
+    ...(typeof requestedRun === 'string' && { runId: requestedRun }) };
+}
+
+export function recordBrokerHelp(state: InvestorState, scope: BrokerHelpScope, operation: BrokerHelpOperation, attempt?: BrokerHelpAttempt) {
+  const evidence = brokerHelpEvidence(state, scope, operation, attempt);
+  if (!evidence) return null;
   const id = randomUUID();
+  const owner = state.user.id;
   const path = receiptPath(owner, id);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const receipt = { id, broker: broker.displayName, ...(conn && { connectionId, binding: bindingFingerprint(conn) }), facts };
+  const receipt = { id, broker: evidence.facts.broker, ...evidence };
   writeFileSync(path, JSON.stringify(receipt), { flag: 'wx', mode: 0o600 });
   return receipt;
+}
+
+type BrokerHelpReceipt = NonNullable<ReturnType<typeof recordBrokerHelp>>;
+type BrokerHelpReview = BrokerHelpReceipt['facts'] & {
+  savedOptionJournal?: { fills: number };
+  flexHistory?: { at: string; optionRows: number; executionRows: number; missingFields: string[]; missingExecutionDetail: boolean };
+};
+
+export async function reviewBrokerHelp(state: InvestorState, receipt: BrokerHelpReceipt, refreshAccount: boolean): Promise<BrokerHelpReview> {
+  const currentAccount = receipt.currentAccount ?? receipt.facts.mode === 'health_check';
+  const { connectionId } = receipt;
+  const evidence = refreshAccount && currentAccount && connectionId
+    ? brokerHelpEvidence(state, { connectionId }, 'sync') ?? receipt : receipt;
+  const conn = connectionId && readBrokerAccountModel(state).connections[connectionId];
+  const account = conn && conn.account_id;
+  if (!conn || !account || (!currentAccount && !receipt.runId)) return { ...evidence.facts };
+  const optionFills = state.option_executions?.filter(row => row.channel === conn.channel && row.account_id === account).length ?? 0;
+  const facts = { ...evidence.facts, savedOptionJournal: { fills: optionFills } };
+  if (conn.broker_id !== 'ibkr') return facts;
+  try {
+    const reports = await readBrokerHistoryReports(state.user.id, {
+      brokerId: conn.broker_id, channel: conn.channel, accountId: account,
+    }, receipt.runId);
+    if (!reports.length) return facts;
+    const run = getBrokerSyncRun(state.user.id, conn.channel, reports[0].run_id);
+    if (!run?.ok || run.account_id !== account) return facts;
+    const views = reports.map(report => responseShape(conn.broker_id, report.body, account))
+      .flatMap(report => report.trades && report.matchingStatements ? [report.trades] : []);
+    if (!views.length) return facts;
+    const missingFields = [
+      ...(views.some(report => report.missingLevelOfDetail) ? ['Level of Detail'] : []),
+      ...(views.some(report => report.missingTradeId) ? ['Trade ID'] : []),
+      ...(views.some(report => report.missingDateTime) ? ['Date/Time'] : []),
+    ];
+    const optionRows = views.reduce((total, report) => total + report.optionRows, 0);
+    const executionRows = views.reduce((total, report) => total + report.executionRows, 0);
+    const missingExecutionDetail = optionRows > 0 && executionRows === 0;
+    return { ...facts, flexHistory: { at: run.at, optionRows, executionRows, missingFields, missingExecutionDetail } };
+  } catch {
+    return facts;
+  }
 }
 
 export function readBrokerHelp(state: InvestorState, id: unknown): ReturnType<typeof recordBrokerHelp> {

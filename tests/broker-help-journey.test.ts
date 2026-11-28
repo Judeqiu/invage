@@ -10,9 +10,11 @@ import { expect, it, vi } from 'vitest';
 import { buildFrameworkAgentList } from '../src/agents/framework-agents.js';
 import { HOST_AGENT_ID } from '../src/agents/roster.js';
 import { getBrokerConnector } from '../src/brokers/catalog.js';
+import { captureFetchedBrokerActivity } from '../src/brokers/activity-store.js';
 import { readBrokerHelp } from '../src/brokers/support.js';
 import { listBrokerSyncRuns, recordBrokerSyncRun } from '../src/brokers/sync-history.js';
-import { loadInvestor } from '../src/state/investor-store.js';
+import { loadInvestor, saveInvestor } from '../src/state/investor-store.js';
+import { migrateBooks } from '../src/books/index.js';
 import type { InvestorState } from '../src/state/portfolio-state.js';
 import { managementRepository } from '../src/management/repository.js';
 import { buildInvageApp } from '../src/webapp/server.js';
@@ -52,6 +54,20 @@ const importWarning = 'The broker returned a fund total without individual holdi
 const moomooDocumentation = getBrokerConnector('moomoo').helpHref!;
 const webullDocumentation = getBrokerConnector('webull').helpHref!;
 const setupReply = 'Apply for Webull OpenAPI access, create an app key, then save access and your matching region in Brokers.';
+const historyReply = 'The last sync saved the account snapshot. Trade history needs attention.';
+const flexTradesGuide = 'https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm';
+
+async function archiveFullSync(owner: string, at: string) {
+  const scope = { brokerId: 'ibkr', channel: 'ibkr', accountId: account };
+  const report = (from: string, to: string, trades: string) => Buffer.from(`<FlexQueryResponse><FlexStatement accountId="${account}" fromDate="${from}" toDate="${to}">
+    <Trades>${trades}</Trades></FlexStatement></FlexQueryResponse>`);
+  const trade = '<Trade assetCategory="OPT" currency="USD" tradeDate="20261126" proceeds="1234.56"/>';
+  const run = recordBrokerSyncRun(owner, scope.channel, { at, ok: true, trigger: 'manual', as_of: '2026-11-27', account_id: account });
+  await captureFetchedBrokerActivity(owner, scope, { kind: 'xml', body: report('20261127', '20261127', ''), historyAttachments: [
+    { kind: 'xml', body: report('20260101', '20261127', trade) },
+    { kind: 'xml', body: report('20250101', '20251231', trade.replace('20261126', '20251126')) },
+  ] }, `sync:${run.id}`);
+}
 
 function fixture(userId: string, previousSync = false): InvestorState {
   return {
@@ -66,10 +82,11 @@ function fixture(userId: string, previousSync = false): InvestorState {
   };
 }
 
-it('opens Bookkeeper with the registered guide for setup, warnings and failed attempts, and reviews clean syncs', async () => {
+it('opens broker triage for setup, snapshot failures and retained history, and rechecks the selected account on follow-up', async () => {
   await modelReady;
   const model = await modelServer;
-  const { runtime, databaseUrl } = await useTestDatabase();
+  const { runtime, databaseUrl } = await useTestDatabase({ books: true });
+  await migrateBooks();
   vi.stubEnv('UTARUS_DATABASE_URL', databaseUrl);
   vi.stubEnv('UTARUS_DATABASE_SSL_MODE', 'disable');
   vi.stubEnv('UTARUS_DATABASE_POOL_MAX', '2');
@@ -78,6 +95,7 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
   const fresh = randomUUID();
   const returning = randomUUID();
   const reviewing = randomUUID();
+  const missingHistory = randomUUID();
   await createState(fixture(fresh));
   await createState(fixture(returning, true));
   const reviewState = fixture(reviewing, true);
@@ -91,8 +109,14 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
     last_sync: { ok: true, at: '2026-11-27T09:00:00Z', as_of: '2026-11-27', account_id: '12345', not_imported: [importWarning] },
   };
   await createState(reviewState);
+  const missingState = fixture(missingHistory, true);
+  missingState.broker_history = { ibkr: { broker_id: 'ibkr', account_id: account, channel: 'ibkr', executions: [], orders: [],
+    sync: { version: 1, mode: 'full', from: '2025-01-01T00:00:00Z', through: '2026-11-27T23:59:59Z',
+      status: 'partial', historical_imported: true, full_history_synced: false, fees: 'unavailable', gaps: [] } } };
+  await createState(missingState);
+  await archiveFullSync(missingHistory, '2026-11-27T09:00:00Z');
   recordBrokerSyncRun(reviewing, 'ibkr', { at: '2026-11-26T09:00:00Z', trigger: 'manual', ok: false, error: 'Old, resolved failure' });
-  const owners = [fresh, returning, reviewing, reviewing, fresh];
+  const owners = [fresh, returning, reviewing, reviewing, fresh, missingHistory];
   const sessions = await Promise.all(owners.map(userId => createSession({ type: 'user', userId, displayName: 'Test investor' })));
   const nativeFetch = globalThis.fetch;
   const requests: Array<{ model: string; stream: boolean }> = [];
@@ -126,8 +150,8 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
     return nativeFetch(input, init);
   }) satisfies typeof fetch);
 
-  const sent: Array<{ text: string; pageContext: { broker_help_id: string } }> = [];
-  let evidence: { brokerId?: string; triageSkill?: LoadedSkill } | undefined;
+  const sent: Array<{ text: string; pageContext?: { broker_help_id: string } }> = [];
+  let evidence: { brokerId?: string; triageSkill?: LoadedSkill; savedReview?: string; flexHistory?: { at: string } } | undefined;
   let searchSource: string;
   const fixtureFailures: unknown[] = [];
   model.on('request', async (request, response) => {
@@ -152,18 +176,26 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
         response.end(event({ role: 'assistant', content: completion }) + event({}, 'stop') + 'data: [DONE]\n\n');
         return;
       }
-      const results = payload.messages.filter((message: { role: string }) => message.role === 'tool');
+      const lastUser = payload.messages.findLastIndex((message: { role: string }) => message.role === 'user');
+      const results = payload.messages.slice(lastUser + 1).filter((message: { role: string }) => message.role === 'tool');
       const last = results.at(-1);
       const phase = results.length;
+      const followUp = sent.length > 0 && !sent.at(-1)!.pageContext;
       if (phase === 1) {
         evidence = JSON.parse(last.content);
-        expect(evidence?.triageSkill).toEqual(loadSkill('broker-integration'));
+        if (followUp) {
+          expect(evidence?.flexHistory?.at).toBe('2026-11-27T09:30:00Z');
+          expect(evidence?.savedReview).toContain('Level of Detail, Trade ID, Date/Time');
+        } else expect(evidence?.triageSkill).toEqual(loadSkill('broker-integration'));
       }
       const moomoo = evidence?.brokerId === 'moomoo';
       const webull = evidence?.brokerId === 'webull';
       const source = webull ? webullDocumentation : moomoo ? moomooDocumentation : documentation;
       searchSource = source;
-      const steps = [
+      const steps = followUp ? [
+        ['inspect_broker_help', {}],
+        ['commit_reply', { markdown: evidence?.savedReview }],
+      ] : [
         ['inspect_broker_help', sent.at(-1)!.pageContext],
         ['web_search', { need_content: true, query: webull ? 'Webull OpenAPI setup' : moomoo ? 'MooMoo Cloud OpenAPI accounts' : 'IBKR Activity Flex Query Cash Report Currency' }],
         ['firecrawl', { action: 'scrape', url: source }],
@@ -197,10 +229,11 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     browser = await puppeteer.launch({ executablePath: process.env.TEST_CHROMIUM_PATH ?? '/usr/bin/chromium',
       headless: true, args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
-    for (const [i, action] of ['preview', 'sync', 'health', 'warning', 'setup'].entries()) {
+    for (const [i, action] of ['preview', 'sync', 'health', 'warning', 'setup', 'history'].entries()) {
       const owner = owners[i];
       const failedAction = action === 'preview' || action === 'sync';
-      const health = action === 'health';
+      const history = action === 'history';
+      const health = action === 'health' || history;
       const brokerRequestsBefore = brokerRequests;
       const context = await browser.createBrowserContext();
       try {
@@ -224,7 +257,6 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
           await frame!.locator('[data-action="choose-broker"][data-id="webull"]').click();
           scope = { broker_id: 'webull' };
         } else {
-          await frame!.waitForFunction(() => document.querySelectorAll('.connector button[data-help]').length === 2);
           scope = { connection_id: health ? 'primary' : 'cloud' };
         }
         const helpArea = action === 'sync' ? '#sync-feedback' : '.connector';
@@ -234,11 +266,19 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
         await help!.click();
         const prompt = await (await prepared).json();
         const chat = (await (await newTab).page())!;
-        const expectedReply = { health: healthReply, warning: warningReply, setup: setupReply }[action] ?? guidance;
+        const expectedReply = { health: healthReply, history: historyReply, warning: warningReply, setup: setupReply }[action] ?? guidance;
         await chat.waitForFunction(text => document.querySelector('main')?.textContent?.includes(text), { timeout: 18000 }, expectedReply);
         if (!health) {
           const source = action === 'setup' ? webullDocumentation : action === 'warning' ? moomooDocumentation : documentation;
           expect(await chat.$eval(`main a[href="${source}"]`, link => link.textContent)).toBe('Broker documentation');
+        }
+        if (history) {
+          expect(await chat.$eval(`main a[href="${flexTradesGuide}"]`, link => link.textContent)).toBe('IBKR Flex Trades fields');
+          const text = await chat.$eval('main', node => node.textContent);
+          expect(text).toContain('no saved option fills');
+          expect(text).toContain('Level of Detail, Trade ID, Date/Time');
+          expect(text).toContain('Full sync');
+          expect(text).not.toContain(healthReply);
         }
         expect(new URL(page.url()).pathname).toBe('/settings/brokers');
         const conversationId = new URL(chat.url()).searchParams.get('c')!;
@@ -279,6 +319,22 @@ it('opens Bookkeeper with the registered guide for setup, warnings and failed at
           body: JSON.stringify({ attempt_id: prompt.pageContext.broker_help_id }),
         });
         expect(reused.status).toBe(404);
+        if (history) {
+          const snapshot = await loadInvestor(owner);
+          const connection = snapshot.state.broker_connections!.primary;
+          connection.last_sync = { ...connection.last_sync!, at: '2026-11-27T09:30:00Z' };
+          await saveInvestor(snapshot);
+          await archiveFullSync(owner, '2026-11-27T09:30:00Z');
+          const composer = '[data-tour="chat-composer"] textarea';
+          await chat.locator(composer).fill('I ran Full sync again. Why are the premium cards blank?');
+          await (await chat.waitForSelector(composer))!.press('Enter');
+          await chat.waitForFunction(() => document.querySelector('main')?.textContent?.includes('9:30 am UTC'), { timeout: 18000 });
+          const updated = await getConversation(owner, conversationId);
+          const followUp = updated.messages.filter(message => message.role === 'assistant').at(-1);
+          expect(followUp?.tools?.map(tool => tool.name)).toEqual(['inspect_broker_help', 'commit_reply']);
+          expect(sent.at(-1)?.pageContext).toBeUndefined();
+          expect(brokerRequests).toBe(brokerRequestsBefore);
+        }
         if (action === 'sync') {
           await page.bringToFront();
           await page.reload({ waitUntil: 'domcontentloaded' });

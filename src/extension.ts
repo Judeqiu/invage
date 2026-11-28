@@ -66,6 +66,8 @@ ${DIRECT_ROUTING_POLICY}
 
 ${PUBLIC_FINANCIAL_DATA_POLICY}
 
+For follow-up questions in a Brokers Help me conversation about the selected account's sync, missing fills or blank premium cards, call inspect_broker_help without a reference. Use its savedReview to explain the evidence and next action. Leave broker setup and writes to Bookkeeper.
+
 ${profile === 'consultant' ? `## Options decision reports
 
 When the user explicitly asks to generate or run their options decision report, call \`generate_option_decision_report\` directly. It scans the authenticated user's short puts and urgent short calls and publishes the current result to private Notes. Use its report link and coverage receipt. The automatic scanning schedule and setting apply only to the daily scan. The tool result already contains the decision comparisons, so no other analysis or report generator is needed for publication.

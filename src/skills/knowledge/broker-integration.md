@@ -8,6 +8,8 @@ Keep credentials in the broker portal and Velovest Settings. Keep account identi
 
 Start with `inspect_broker_help` when the chat supplies `broker_help_id`. The receipt contains the selected step, saved field flags, broker errors, sync state, import notices and response structure when available. An earlier run, a different account, and a current Preview can each describe different results. For the first reply, use the selected receipt and public documentation. Leave changes to credentials, account bindings, parsers and sync state to the user.
 
+For follow-up in the same Help me chat, call `inspect_broker_help` again without the reference. Separate snapshot success, the saved option journal and historical report coverage. For IBKR, use the identified historical reports and field presence before deciding whether missing fills are due to the Activity Flex template or still need investigation. When the report omits execution fields, explain which query to edit and which fields to enable, then direct the user to Full sync. An empty snapshot Trades section can coexist with nonempty historical reports. A Full sync attempt does not prove that any fills were imported.
+
 | Evidence | Next check |
 | --- | --- |
 | Required access or account information is missing | Direct the user to the specific field in **Settings → Brokers**. A saved credential flag confirms storage only. |
