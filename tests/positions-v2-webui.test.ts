@@ -7,6 +7,8 @@ import puppeteer from 'puppeteer-core';
 import { positionsFixture } from './helpers/positions-fixture.js';
 import { dashboardConfig, readDashboardConfig } from '../src/webapp/dashboard-config.js';
 import { createInvageWebUi } from '../src/webapp/invage-webui.js';
+import type { BrokerConnectionMetrics } from '../src/state/portfolio-state.js';
+import { portfolioWire } from '../src/webapp/portfolio-wire.js';
 
 it('switches Positions independently from the dashboard through management config', () => {
   const dir = join(process.env.UTARUS_DATA_ROOT!, 'config', 'agent-config');
@@ -25,11 +27,21 @@ it('switches Positions independently from the dashboard through management confi
 });
 
 const executablePath = process.env.CHROME_BINARY || '/usr/bin/chromium';
-it.skipIf(!existsSync(executablePath))('matches every mockup column, filters both tables, revalidates snapshots and recovers on mobile', async () => {
+it.skipIf(!existsSync(executablePath))('filters positions and broker fund totals, revalidates snapshots and recovers on mobile', async () => {
   const root = resolve('webui'), dashboard = positionsFixture();
   dashboard.model.live.issues = [{ message:'München data note: <img src=x onerror=alert(1)>' }];
+  const as_of = '2026-10-20';
+  const metrics = {
+    moomoo: { as_of, source_as_of:'2026-10-21T06:00:00Z', currency:'USD', fund_assets:1234.56 },
+    'funds-sg': { as_of, currency:'SGD', fund_assets:-45.67 },
+    tiger: { as_of, currency:'USD', fund_assets:40 },
+  } satisfies Record<string, BrokerConnectionMetrics>;
+  dashboard.connectionMetrics = metrics;
+  dashboard.brokerChannels = { moomoo:{ brokerId:'moomoo' }, 'funds-sg':{ brokerId:'moomoo' }, tiger:{ brokerId:'tiger' } };
+  dashboard.model.live.channels.push('moomoo', 'funds-sg');
+  dashboard.model.live.positions.push({ ...dashboard.model.live.positions[1], ticker:'FUND@tiger', instrument:'fund' });
   let stream: ServerResponse | undefined, mode = 'held', requests = 0;
-  const event = (type: string, body: any) => 'data: ' + JSON.stringify({ type, ...body, ...(body.payload ? {payload: withPageProjections(body.payload)} : {}) }) + '\n\n';
+  const event = (type: string, body: any) => 'data: ' + JSON.stringify({ type, ...body, ...(body.payload ? {payload: portfolioWire.encode(withPageProjections(body.payload))} : {}) }) + '\n\n';
   const server = createServer((req, res) => {
     const url = new URL(req.url!, 'http://localhost');
     if (url.pathname.endsWith('/dashboard')) {
@@ -69,12 +81,28 @@ it.skipIf(!existsSync(executablePath))('matches every mockup column, filters bot
     expect(await page.$eval('#stocksTable tbody', node => node.textContent)).toContain('300 / 200');
     expect(await page.$eval('#stocksTable [aria-label="About Shares held / call shares"]', node => node.getAttribute('data-help'))).toContain('5,200 / 5,400');
     expect(await page.$eval('#obligationsTable tbody', node => node.textContent)).toContain('2 above 60%');
-    await page.click('#positionsFilters [data-channel="tiger"]');
+    const selectBroker = (broker: string) => page.click(`#positionsFilters [data-channel="${broker}"]`);
+    const fundTotals = () => page.$$eval('#fundAccountTotals .positions-toolbar', rows => rows.map(row => row.textContent));
+    const moomoo = { assets:'$1,234.56', date:'21 Oct 2026' };
+    expect(await fundTotals()).toEqual([expect.stringContaining(moomoo.assets), expect.stringContaining('−45.67 SGD')]);
+    expect(await page.$eval('#fundsTable tbody', node => node.textContent)).toContain('FUND');
+    await selectBroker('moomoo');
+    expect(await page.$eval('#positionsFunds', node => node.hasAttribute('hidden'))).toBe(false);
+    expect(await fundTotals()).toEqual([expect.stringContaining(`moomoo fund assets ${moomoo.assets}`)]);
+    expect((await fundTotals())[0]).toContain(`As of ${moomoo.date} · Individual holdings unavailable`);
+    expect(await page.$eval('#fundsTable', node => node.hasAttribute('hidden'))).toBe(true);
+    await selectBroker('funds-sg');
+    expect(await fundTotals()).toEqual([expect.stringContaining('−45.67 SGD')]);
+    await selectBroker('ibkr');
+    expect(await page.$eval('#positionsFunds', node => node.hasAttribute('hidden'))).toBe(true);
+    await selectBroker('tiger');
+    expect(await fundTotals()).toEqual([]);
+    expect(await page.$eval('#fundsTable tbody', node => node.textContent)).toContain('FUND');
     expect(await page.$eval('#positionsCash', node => node.textContent)).toContain('$2,000.00');
     expect(await page.$eval('#obligationsTable tbody', node => node.textContent)).toContain('No recorded positions');
     expect(await page.$eval('#stocksTable tbody', node => node.textContent)).toContain('200 / 0');
     expect(new URL(page.url()).searchParams.get('channel')).toBe('tiger');
-    await page.click('#positionsFilters [data-channel="all"]');
+    await selectBroker('all');
     stream!.end(event('result', { payload:dashboard }));
     await page.waitForSelector('#positionsRetry:enabled');
     await page.screenshot({ path:'/tmp/invage-positions-v2-desktop.png', fullPage:true });

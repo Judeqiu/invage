@@ -19,6 +19,20 @@
       'Unrealized P&L':safeSigned(totals.pnl, view.ccy), Return:percent(totals.returnPct, true), 'Shares held / call shares':totals.callShares == null ? '—' : `${number(totals.shares)} / ${number(totals.callShares)}`,
     } : {}, { 'Shares held / call shares':'Shares held / shares required by recorded physical-delivery short calls in the selected broker scope. Call contracts use their recorded multipliers. For example, 5,200 shares against 54 calls with a multiplier of 100 displays 5,200 / 5,400. This quantity comparison does not imply that shares at one broker cover calls at another. Missing or stale call records make the call-share amount unavailable. This is not the broker’s collateral reservation.', '% of NAV':'Stock market value divided by NAV for the selected broker scope. A percentage above 100% is possible when short-option liabilities reduce NAV.' }, 'Long holdings in reporting currency');
   }
+  function renderFunds(view) {
+    const accountTotals = brokerFundAssets(payload, channel)
+      .filter(row => payload.brokerChannels?.[row.channel]?.brokerId === 'moomoo');
+    $('positionsFunds').hidden = !view.funds.length && !accountTotals.length;
+    $('fundAccountTotals').innerHTML = accountTotals.map(row => {
+      const hasHoldings = view.funds.some(fund => fund.brokers.includes(row.channel));
+      return `<div class="positions-toolbar">
+        <span>${esc(name(row.channel))} fund assets <strong>${esc(money(row.amount, row.currency))}</strong></span>
+        <span>Broker-reported account total · As of ${esc(formatReportDate(row.asOf))}${hasHoldings ? '' : ' · Individual holdings unavailable'}</span>
+      </div>`;
+    }).join('');
+    $('fundsTable').hidden = !view.funds.length;
+    $('fundsTable').innerHTML = view.funds.length ? stocksTable(view.funds, view) : '';
+  }
   function render() {
     const view = payload?.pageProjections?.positions?.[channel];
     if (!view) { if (channel !== 'all') { channel = 'all'; return render(); } throw new Error('Saved positions are unavailable. Sync your brokers and retry.'); }
@@ -31,8 +45,7 @@
     $('obligationsTable').innerHTML = table(globalThis.PositionsV2.obligationColumns, rows,
       { 'Cash if assigned':amount(view.totals.cashIfAssigned, view.ccy), Premium:amount(view.totals.premium, view.ccy) },
       { Premium:'Reconciled opening proceeds, before fees, for still-open short options, matching Trading. Unlike Dashboard Premium / Roll, this excludes the old-contract closing leg of a roll. Missing opening fills or FX leave the total unavailable; known subtotals are shown separately. Open P&L uses broker-snapshot marks and position cost, matching Section 01, converted to reporting currency. Equity values and NAV retain their portfolio market quotes.', 'High risk':'Number of open short-option rows with Prob. ITM above 60%, using the same broker mark, underlying spot and 4% rate as Dashboard Section 01. Missing broker marks or spot quotes are unscored, never assumed safe.', 'Cash if assigned':'Gross physical-delivery short-put strike obligation, in reporting currency. Does not subtract available cash, premium or long-option protection.' }, 'Gross short-option assignment obligations');
-    $('positionsFunds').hidden = !view.funds.length;
-    $('fundsTable').innerHTML = view.funds.length ? stocksTable(view.funds, view) : '';
+    renderFunds(view);
     if (payload.demoCompletion) {
       $('positionsFreshness').textContent += ' · Generated demo holdings';
       document.querySelector('.positions-note').textContent = payload.demoCompletion.note;

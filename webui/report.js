@@ -266,7 +266,7 @@ function brokerFundAssets(dash, channel) {
   return Object.entries(dash?.connectionMetrics || {})
     .filter(([ch, m]) => (!channel || channel === 'all' || channel === 'merged' || ch === channel) &&
       Number.isFinite(m.fund_assets) && /^[A-Z]{3,4}$/.test(m.currency))
-    .map(([ch, m]) => ({ channel: ch, amount: m.fund_assets, currency: m.currency, asOf: m.as_of }));
+    .map(([ch, m]) => ({ channel: ch, amount: m.fund_assets, currency: m.currency, asOf: m.source_as_of ?? m.as_of }));
 }
 
 /** Values are in the saved view's reporting currency. An account total replaces

@@ -37,8 +37,11 @@
         <p class="positions-note">Gross assignment obligations · Premium before fees · Hover or focus on data badges for missing records.</p>
       </section>
       <section id="positionsFunds" aria-labelledby="fundsTitle" hidden>
-        <div class="section-gap"><div class="label-eyebrow">Section 03</div><h2 id="fundsTitle">Fund positions</h2><p>Fund holdings included in portfolio NAV.</p></div>
-        <div id="fundsTable" class="metric-card table-card table-scroll" role="region" aria-label="Fund positions" tabindex="0"></div>
+        <div class="section-gap"><div class="label-eyebrow">Section 03</div><h2 id="fundsTitle">Fund positions</h2></div>
+        <div class="metric-card table-card">
+          <div id="fundAccountTotals"></div>
+          <div id="fundsTable" class="table-scroll" role="region" aria-label="Individual fund holdings" tabindex="0" hidden></div>
+        </div>
       </section>
     </div>
     <footer>Recorded holdings · Broker snapshots · Market quotes change · Not financial advice</footer>
