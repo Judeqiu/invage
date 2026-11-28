@@ -56,6 +56,16 @@ const webullDocumentation = getBrokerConnector('webull').helpHref!;
 const setupReply = 'Apply for Webull OpenAPI access, create an app key, then save access and your matching region in Brokers.';
 const historyReply = 'The last sync saved the account snapshot. Trade history needs attention.';
 const flexTradesGuide = 'https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm';
+const ibkr = getBrokerConnector('ibkr');
+const flexPrompt = ibkr.helpPrompt!;
+const setupQueryId = '417692';
+const ibkrSetupReplies = {
+  access: 'Open Flex Web Service Configuration in IBKR and enable it. Copy the Current Token into Velovest and click Save access.',
+  account: 'Open Configure with AI in IBKR and paste the prompt below. Use Edit Manually to review the generated fields before saving.',
+  select_account: 'Choose the account that matches the one you want to connect, give it a name, and click Add account.',
+  preview: 'Click Preview. Check the cash currencies and look for anything Velovest says it cannot import.',
+  import: 'Your Preview came back without warnings. Click Sync latest to save recent data, or Full sync if you want available trades from earlier dates.',
+};
 
 async function archiveFullSync(owner: string, at: string) {
   const scope = { brokerId: 'ibkr', channel: 'ibkr', accountId: account };
@@ -96,7 +106,9 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
   const returning = randomUUID();
   const reviewing = randomUUID();
   const missingHistory = randomUUID();
+  const newSetup = randomUUID();
   await createState(fixture(fresh));
+  await createState({ ...fixture(newSetup), broker_sources: {}, broker_connections: {} });
   await createState(fixture(returning, true));
   const reviewState = fixture(reviewing, true);
   reviewState.broker_sources!.cloud = {
@@ -116,7 +128,7 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
   await createState(missingState);
   await archiveFullSync(missingHistory, '2026-11-27T09:00:00Z');
   recordBrokerSyncRun(reviewing, 'ibkr', { at: '2026-11-26T09:00:00Z', trigger: 'manual', ok: false, error: 'Old, resolved failure' });
-  const owners = [fresh, returning, reviewing, reviewing, fresh, missingHistory];
+  const owners = [fresh, returning, reviewing, reviewing, fresh, missingHistory, newSetup];
   const sessions = await Promise.all(owners.map(userId => createSession({ type: 'user', userId, displayName: 'Test investor' })));
   const nativeFetch = globalThis.fetch;
   const requests: Array<{ model: string; stream: boolean }> = [];
@@ -128,9 +140,13 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
     if (url.hostname === 'ndcdyn.interactivebrokers.com') {
       brokerRequests++;
       expect(url.searchParams.get('t')).toBe(token);
-      if (url.pathname.endsWith('/SendRequest')) return new Response('<FlexStatementResponse><Status>Success</Status><ReferenceCode>ref</ReferenceCode></FlexStatementResponse>');
+      if (url.pathname.endsWith('/SendRequest')) {
+        const reference = url.searchParams.get('q') === setupQueryId ? 'setup-ref' : 'ref';
+        return new Response(`<FlexStatementResponse><Status>Success</Status><ReferenceCode>${reference}</ReferenceCode></FlexStatementResponse>`);
+      }
+      const cashCurrency = url.searchParams.get('q') === 'setup-ref' ? 'currency="USD"' : '';
       return new Response(`<FlexQueryResponse><FlexStatements><FlexStatement accountId="${account}" fromDate="${statementDate}" toDate="${statementDate}">
-        <OpenPositions></OpenPositions><CashReport><CashReportCurrency accountId="${account}" endingCash="1234.56" /></CashReport></FlexStatement></FlexStatements></FlexQueryResponse>`);
+        <OpenPositions></OpenPositions><CashReport><CashReportCurrency accountId="${account}" ${cashCurrency} endingCash="1234.56" /></CashReport><Trades/></FlexStatement></FlexStatements></FlexQueryResponse>`);
     }
     if (url.origin === 'https://api.deepseek.com' && url.pathname === '/v1/tools/search') {
       const { query, need_content } = JSON.parse(String(init?.body));
@@ -143,15 +159,17 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
     if (url.hostname === 'api.firecrawl.dev') {
       const body = JSON.parse(String(init?.body));
       documentationReads.push(body.url);
-      expect([documentation, moomooDocumentation, webullDocumentation]).toContain(body.url);
+      expect([documentation, moomooDocumentation, webullDocumentation, ibkr.helpHref, flexPrompt.documentation]).toContain(body.url);
       return Response.json({ success: true, data: { markdown: 'Broker setup and source data documentation.',
         metadata: { sourceURL: body.url } } });
     }
+    if (url.hostname !== '127.0.0.1') throw new Error(`Unexpected fixture request to ${url.hostname}`);
     return nativeFetch(input, init);
   }) satisfies typeof fetch);
 
   const sent: Array<{ text: string; pageContext?: { broker_help_id: string } }> = [];
-  let evidence: { brokerId?: string; triageSkill?: LoadedSkill; savedReview?: string; flexHistory?: { at: string } } | undefined;
+  let evidence: { brokerId?: string; triageSkill?: LoadedSkill; savedReview?: string; flexHistory?: { at: string };
+    documentation?: string; setup?: { stage: keyof typeof ibkrSetupReplies; prompt?: typeof flexPrompt; notes?: string[] } } | undefined;
   let searchSource: string;
   const fixtureFailures: unknown[] = [];
   model.on('request', async (request, response) => {
@@ -190,16 +208,20 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
       }
       const moomoo = evidence?.brokerId === 'moomoo';
       const webull = evidence?.brokerId === 'webull';
-      const source = webull ? webullDocumentation : moomoo ? moomooDocumentation : documentation;
+      const ibkrSetup = evidence?.brokerId === 'ibkr' ? evidence.setup?.stage : undefined;
+      if (ibkrSetup === 'account') expect(evidence?.setup?.notes).toEqual(ibkr.helpNotes);
+      const source = ibkrSetup ? evidence!.documentation! : webull ? webullDocumentation : moomoo ? moomooDocumentation : documentation;
+      const setupPrompt = ibkrSetup === 'account' ? `\n\n\`\`\`\n${evidence?.setup?.prompt?.text}\n\`\`\`` : '';
+      const reply = ibkrSetup ? ibkrSetupReplies[ibkrSetup] + setupPrompt : webull ? setupReply : moomoo ? warningReply : guidance;
       searchSource = source;
       const steps = followUp ? [
         ['inspect_broker_help', {}],
         ['commit_reply', { markdown: evidence?.savedReview }],
       ] : [
         ['inspect_broker_help', sent.at(-1)!.pageContext],
-        ['web_search', { need_content: true, query: webull ? 'Webull OpenAPI setup' : moomoo ? 'MooMoo Cloud OpenAPI accounts' : 'IBKR Activity Flex Query Cash Report Currency' }],
+        ['web_search', { need_content: true, query: ibkrSetup ? `IBKR Flex setup ${ibkrSetup}` : webull ? 'Webull OpenAPI setup' : moomoo ? 'MooMoo Cloud OpenAPI accounts' : 'IBKR Activity Flex Query Cash Report Currency' }],
         ['firecrawl', { action: 'scrape', url: source }],
-        ['commit_reply', { markdown: `${webull ? setupReply : moomoo ? warningReply : guidance}\n\n[Broker documentation](${source})` }],
+        ['commit_reply', { markdown: `${reply}\n\n[Broker documentation](${source})` }],
       ];
       const next = steps[phase];
       if (next) {
@@ -348,11 +370,69 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
         await context.close();
       }
     }
+    const setupContext = await browser.createBrowserContext();
+    try {
+      await setupContext.setCookie({ name: 'bindrive_session', value: sessions.at(-1)!, url });
+      const page = await setupContext.newPage();
+      await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+      await page.goto(url + '/settings/brokers');
+      const frame = (await (await page.waitForSelector('iframe[src*="/settings/brokers/"]'))!.contentFrame())!;
+      await frame.locator('[data-action="start"]').click();
+      await frame.locator('[data-action="choose-broker"][data-id="ibkr"]').click();
+      await frame.locator('.connector details summary').click();
+      const promptText = await frame.$eval('.setup-prompt', node => node.textContent);
+      expect(promptText).toBe(flexPrompt.text);
+      expect(flexPrompt.maxCharacters).toBe(200);
+      expect(promptText!.length).toBeLessThanOrEqual(flexPrompt.maxCharacters);
+      expect(await frame.$(`a[href="${flexPrompt.documentation}"]`)).not.toBeNull();
+      expect(await frame.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      const openSetupHelp = async (stage: keyof typeof ibkrSetupReplies) => {
+        const prepared = page.waitForResponse(res => res.url().endsWith('/broker-help'));
+        const target = browser!.waitForTarget(item => item.browserContext() === setupContext && item.url().startsWith(url + '/?c='));
+        await frame.locator('.connector button[data-help]').click();
+        const { pageContext } = await (await prepared).json();
+        const chat = (await (await target).page())!;
+        await chat.waitForFunction(reply => document.querySelector('main')?.textContent?.includes(reply), { timeout: 18000 }, ibkrSetupReplies[stage]);
+        const state = (await loadInvestor(newSetup)).state;
+        const facts = readBrokerHelp(state, pageContext.broker_help_id)?.facts;
+        expect(facts?.setup?.stage).toBe(stage);
+        expect(JSON.stringify(facts)).not.toContain(token);
+        expect(JSON.stringify(facts)).not.toContain(account);
+        expect(JSON.stringify(facts)).not.toContain(setupQueryId);
+        if (stage === 'account') expect(await chat.$eval('main pre code', node => node.textContent?.trim())).toBe(flexPrompt.text);
+        await chat.close();
+      };
+      await openSetupHelp('access');
+      await frame.locator('#access-token').fill(token);
+      await frame.locator('[data-action="create-access"]').click();
+      await frame.waitForSelector('#config-activity_query_id');
+      await openSetupHelp('account');
+      await frame.locator('#config-activity_query_id').fill(setupQueryId);
+      await frame.locator('[data-action="discover"]').click();
+      await frame.waitForSelector('select#new-account');
+      await openSetupHelp('select_account');
+      await frame.select('#new-account', account);
+      await frame.locator('#new-label').fill('My IBKR account');
+      await frame.locator('[data-action="create-account"]').click();
+      await frame.waitForSelector('[data-action="preview"]:not([disabled])');
+      await openSetupHelp('preview');
+      await frame.locator('[data-action="preview"]').click();
+      await frame.waitForSelector('[data-action="sync"]:not([disabled])');
+      await openSetupHelp('import');
+      await frame.locator('[data-action="sync"]').click();
+      await frame.waitForSelector('#sync-feedback.success');
+      const saved = (await loadInvestor(newSetup)).state;
+      expect(Object.values(saved.broker_connections!)[0].last_sync).toMatchObject({ ok: true, as_of: '2026-11-27' });
+    } finally {
+      await setupContext.close();
+    }
     expect(documentationSearches).toEqual([
       'IBKR Activity Flex Query Cash Report Currency', 'IBKR Activity Flex Query Cash Report Currency',
       'MooMoo Cloud OpenAPI accounts', 'Webull OpenAPI setup',
+      ...Object.keys(ibkrSetupReplies).map(stage => `IBKR Flex setup ${stage}`),
     ]);
-    expect(documentationReads).toEqual([documentation, documentation, moomooDocumentation, webullDocumentation]);
+    expect(documentationReads).toEqual([documentation, documentation, moomooDocumentation, webullDocumentation,
+      ibkr.helpHref, flexPrompt.documentation, ibkr.helpHref, ibkr.helpHref, documentation]);
     expect(requests.filter(request => request.stream).every(request => request.model === 'deepseek-v4-flash')).toBe(true);
     expect(fixtureFailures).toEqual([]);
   } finally {
@@ -365,4 +445,4 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
     await new Promise<void>(resolve => model.close(() => resolve()));
     vi.unstubAllGlobals();
   }
-}, 75000);
+}, 105000);

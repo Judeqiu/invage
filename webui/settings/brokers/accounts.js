@@ -229,10 +229,15 @@ function values(role, b, configured) {
 }
 function guide(b) {
   const futubull = b.id === 'futubull';
+  const prompt = b.help_prompt;
   return `<details class="${futubull ? 'setup-guide' : ''}" ${futubull ? 'open' : ''}>
     <summary>${futubull ? 'Set up Futubull before connecting' : `Setup instructions for ${esc(b.display_name)}`}</summary>
-    ${futubull ? '<p class="setup-prerequisite"><strong>Cloud API access.</strong> Generate a public/private key pair, register its public key with Futu, then save the AppKey ID and private key in Invage. Follow the steps below.</p>' : ''}
+    ${futubull ? '<p class="setup-prerequisite"><strong>Cloud API access.</strong> Generate a public/private key pair, register its public key with Futu, then save the AppKey ID and private key in Velovest.</p>' : ''}
     <ol>${(b.help_steps || []).map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${prompt ? `<p><strong>Prompt for Configure with AI</strong></p>
+      <p>Copy this into IBKR and click Generate Flex Query. IBKR allows up to ${esc(prompt.maxCharacters)} characters.</p>
+      <code class="setup-prompt">${esc(prompt.text)}</code>
+      <p><a href="${esc(prompt.documentation)}" target="_blank" rel="noopener">IBKR guide to Configure with AI</a></p>` : ''}
     ${(b.help_notes || []).map(s => `<p>${esc(s)}</p>`).join('')}
     ${b.help_href ? `<p><a href="${esc(b.help_href)}" target="_blank" rel="noopener">${esc(b.help_href_label || 'Broker documentation')}</a></p>` : ''}
     ${b.id === 'ibkr' && data.egress_ipv4 ? `<p>Static egress IPv4 for Flex IP restriction: ${esc(data.egress_ipv4)}</p>` : ''}

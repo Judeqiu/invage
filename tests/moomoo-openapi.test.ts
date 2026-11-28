@@ -457,9 +457,9 @@ describe('adapter + catalog', () => {
     const moomoo = getBrokerConnector('moomoo');
     expect(moomoo.displayName).toBe('MooMoo');
     const steps = (moomoo.helpSteps ?? []).join('\n');
-    expect(steps).toMatch(/discovers the authorized trading accounts/);
-    expect(steps).toMatch(/choose the account from the list/);
-    expect(moomoo.credentialFields.find((f) => f.id === 'acc_id')?.help).toMatch(/Select one here/);
+    expect(steps).toMatch(/Find accounts, select the intended account/);
+    expect(steps).toMatch(/click Add account/);
+    expect(moomoo.credentialFields.find((f) => f.id === 'acc_id')?.help).toContain('Find accounts');
     expect(readFileSync(join(process.cwd(), 'webui/brokers/guide/index.html'), 'utf8')).toMatch(
       /discovers authorized accounts automatically/,
     );

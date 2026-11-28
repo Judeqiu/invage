@@ -9,7 +9,7 @@ import { FlexProtocolError } from '../ibkr/flex-parse.js';
 import { flexTradeIsOption } from '../ibkr/flex-trade-values.js';
 import { brokerRawDataFile, fetchRawData } from '../raw-data/store.js';
 import type { InvestorState } from '../state/portfolio-state.js';
-import { publicBrokerAccounts, readBrokerAccountModel } from './accounts.js';
+import { publicBrokerAccounts, readBrokerAccountModel, sourceFields } from './accounts.js';
 import { readBrokerHistoryReports } from './activity-store.js';
 import { BROKER_CATALOG } from './catalog.js';
 import { redactSecrets } from './connections.js';
@@ -22,7 +22,8 @@ export type BrokerHelpScope = { connectionId: unknown; runId?: unknown; actionUn
 export type BrokerHelpOperation = 'setup' | 'save_access' | 'discover_accounts' | 'create_account' |
   'save_account' | 'check_token' | 'create_token' | 'preview' | 'sync' | 'full_sync';
 type BrokerHelpAttempt = { error?: unknown; privateInput?: unknown; raw?: Buffer; runId?: string; discoveredAccounts?: number;
-  notices?: string[]; historyDeferred?: boolean };
+  previewPassed?: boolean; notices?: string[]; historyDeferred?: boolean };
+type BrokerSetupStage = 'access' | 'account' | 'select_account' | 'preview' | 'import';
 
 function bindingFingerprint(conn: Parameters<typeof brokerSyncBinding>[0]) {
   return createHash('sha256').update(brokerSyncBinding(conn)).digest('hex');
@@ -163,7 +164,17 @@ function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operat
     : currentSync && { at: currentSync.at, trigger: undefined, ok: currentSync.ok, statementDate: currentSync.as_of };
   const actionUnconfirmed = currentAccount && 'actionUnconfirmed' in scope && scope.actionUnconfirmed === true;
   const needsSetup = view?.status === 'needs_setup';
-  const mode = currentAccount && !actionUnconfirmed && !needsSetup && !view?.sync_retry
+  let setupStage: BrokerSetupStage | undefined;
+  if (operation === 'setup') setupStage = source ? 'account' : 'access';
+  if (currentAccount && !actionUnconfirmed && needsSetup) {
+    const accessFields = sourceFields(broker);
+    setupStage = broker.credentialFields.some(field =>
+      field.required && accessFields.has(field.id) && !source?.credentials[field.id]) ? 'access' : 'account';
+  }
+  if (currentAccount && !actionUnconfirmed && view?.status === 'ready' && !sync) setupStage = 'preview';
+  if (operation === 'discover_accounts' && (attempt?.discoveredAccounts ?? 0) > 0) setupStage = 'select_account';
+  if (operation === 'preview' && attempt?.previewPassed) setupStage = 'import';
+  const mode = currentAccount && !actionUnconfirmed && !setupStage && !view?.sync_retry
     && sync?.ok !== false && !currentSync?.snapshot_deferred?.length && !currentSync?.not_imported?.length
     ? 'health_check' : 'troubleshooting';
 
@@ -185,7 +196,7 @@ function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operat
   const isFlexStatement = !!remoteResponse && 'matchingStatements' in remoteResponse && !!remoteResponse.matchingStatements;
   const documentation = usesOpenD ? 'https://openapi.futunn.com/futu-api-doc/en/opend/opend-intro.html'
     : isFlexStatement ? 'https://www.ibkrguides.com/clientportal/performanceandstatements/activityflex.htm'
-    : broker.helpHref;
+    : setupStage === 'account' && broker.helpPrompt ? broker.helpPrompt.documentation : broker.helpHref;
   const facts = {
     broker: broker.displayName,
     brokerId: broker.id,
@@ -193,6 +204,11 @@ function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operat
     transport: broker.id === 'futubull' ? usesOpenD ? 'OpenD' : 'Cloud OpenAPI' : undefined,
     documentation,
     step: operation === 'sync' && currentAccount && (needsSetup || (!sync && !actionUnconfirmed)) ? 'setup' : operation,
+    setup: setupStage ? {
+      stage: setupStage,
+      ...(usesOpenD ? {} : { steps: broker.helpSteps, notes: broker.helpNotes }),
+      prompt: broker.helpPrompt,
+    } : undefined,
     capturedAt: new Date().toISOString(),
     actionUnconfirmed: actionUnconfirmed || undefined,
     failure: errorMessage ? { message: clean(errorMessage), providerCode: providerCode && !privateValues.includes(providerCode) ? providerCode : undefined } : undefined,
@@ -287,8 +303,8 @@ export function readBrokerHelp(state: InvestorState, id: unknown): ReturnType<ty
 export function brokerHelpChat(receipt: NonNullable<ReturnType<typeof recordBrokerHelp>>) {
   const request = receipt.facts.mode === 'health_check'
     ? `Run a health check for my ${receipt.broker} connection in Brokers. Review its saved sync and import status and tell me if anything needs attention.`
-    : receipt.facts.step === 'setup' && !receipt.facts.failure
-      ? `Help me set up ${receipt.broker} in Brokers. Find the broker's current official instructions and walk me through the setup.`
+    : (receipt.facts.setup || receipt.facts.step === 'setup') && !receipt.facts.failure
+      ? `Help me set up ${receipt.broker} in Brokers. Walk me through the next step using the broker's official instructions.`
       : `Help me troubleshoot ${receipt.broker} in Brokers and walk me through the next step.`;
   return {
     text: `@${PEER_CATALOG.bookkeeper.label} ${request}`,

@@ -273,7 +273,7 @@ export function createBrokerConnectionsRouter(): Router {
   }));
   router.post('/broker-access/:id/discover', setupRoute('discover_accounts', sourceScope, async (req, res, snapshot, observeRaw) => {
     const accounts = await discoverBrokerAccounts(snapshot.state, String(req.params.id), req.body?.config ?? {}, undefined, observeRaw);
-    const helpId = accounts.length === 0 ? attemptHelp(snapshot, sourceScope(req), 'discover_accounts', { discoveredAccounts: accounts.length }) : undefined;
+    const helpId = attemptHelp(snapshot, sourceScope(req), 'discover_accounts', { discoveredAccounts: accounts.length });
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({ accounts, ...(helpId && { help_id: helpId }) });
   }));
@@ -320,7 +320,9 @@ export function createBrokerConnectionsRouter(): Router {
       raw = body;
       observeRaw(body);
     });
-    const helpId = preview.not_imported.length ? attemptHelp(snapshot, connectionScope(req), 'preview', { raw, notices: preview.not_imported }) : undefined;
+    const helpId = attemptHelp(snapshot, connectionScope(req), 'preview', {
+      raw, notices: preview.not_imported, previewPassed: preview.not_imported.length === 0,
+    });
     res.json({ ...preview, ...(helpId && { help_id: helpId }) });
   }));
   router.post('/broker-accounts/:id/sync', async (req: Request, res: Response) => {

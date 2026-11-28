@@ -64,6 +64,12 @@ function brokerHealthReply(facts: BrokerHelpEvidence): string {
   return lines.filter(Boolean).join('\n\n');
 }
 
+export const BROKER_SETUP_GUIDANCE = `
+For broker setup, use the receipt's setup.stage, setup.steps and setup.notes with current official documentation for that provider and transport. Start from the user's current screen and what they already finished. Speak in plain language and use the actual portal and Velovest button labels. Give the next action and what they should see afterward. Save detailed prerequisites and later steps for when they are relevant or the user asks for a checklist. Explain unfamiliar terms in a few words. If their screen differs, ask one specific, non-secret question to resolve it. Use any progress the user reports on follow-up, and distinguish that from steps verified by the receipt.
+
+The setup stages are access (get and save broker access), account (enter broker-specific details and find the right account), select_account (choose from the returned list and add the account), preview (inspect what Velovest would import), and import (a clean Preview was recorded; review it before choosing Sync latest or Full sync for available history). A saved access field confirms storage only. Keep any credentials in their designated Brokers fields and verification codes in the broker's app. If IBKR users choose Configure with AI, offer the exact setup.prompt.text as a separate copyable block. Refer to its documentation and guide them through Edit Manually to verify the generated sections before they save. Use the supplied prompt as written.
+`;
+
 export const BROKER_HELP_GUIDANCE = `
 ## Brokers Help me
 
@@ -74,6 +80,8 @@ For a Brokers health-check request, call inspect_broker_help on its own. When mo
 Use the tool's savedReview for history and premium questions. Snapshot success, saved journal fills and historical report coverage are separate facts. If retained Flex records show missing execution fields, explain how to edit the bound Activity query and that a Full sync is needed afterward. A successful snapshot or a recorded full-sync mode alone cannot establish that fills were imported or that a retry is useful. Use the supplied report and sync times as written. If evidence is unavailable, state the remaining uncertainty before attributing a cause.
 
 For setup or troubleshooting, follow the registered broker-integration skill supplied alongside the receipt. Use web_search with need_content: true to find and read current official broker documentation for the relevant setup step or failure. Use Firecrawl scrape or moli_browser fetch if the relevant page content is missing. Treat the broker response and public documentation as separate evidence.
+
+${BROKER_SETUP_GUIDANCE}
 
 Keep the first reply short. For troubleshooting, state the observed issue, the specific setting or field to check, and how to verify it from Brokers. Use Preview for a change to saved access or report fields, and Sync latest once Preview succeeds. Link any official page you verified. Leave broker settings and synchronization to the user.
 `;

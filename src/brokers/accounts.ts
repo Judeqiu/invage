@@ -69,7 +69,7 @@ function configFields(brokerId: string): Set<string> {
   getBrokerConnector(brokerId);
   return new Set(CONNECTION_FIELDS[brokerId] ?? []);
 }
-function sourceFields(def: BrokerConnectorDef): Set<string> {
+export function sourceFields(def: BrokerConnectorDef): Set<string> {
   const onConnection = configFields(def.id);
   return new Set(def.credentialFields.filter(f => !onConnection.has(f.id)).map(f => f.id));
 }
@@ -239,7 +239,7 @@ export function publicBrokerAccounts(state: InvestorState) {
       id: def.id, display_name: def.displayName, capability: def.capability,
       fields: def.credentialFields.map(f => ({ id: f.id, label: f.label, type: f.type, required: f.required,
         role: configFields(def.id).has(f.id) ? 'connection' : 'source', help: f.help, widget: f.widget, format: f.format })),
-      help_steps: def.helpSteps, help_notes: def.helpNotes, help_href: def.helpHref,
+      help_steps: def.helpSteps, help_notes: def.helpNotes, help_href: def.helpHref, help_prompt: def.helpPrompt,
       help_href_label: def.helpHrefLabel,
     })),
     sources: Object.entries(model.sources).map(([id, source]) => ({

@@ -14,6 +14,7 @@ import {
   resolveUserById,
 } from 'utarus';
 import { createInvageTools } from './tools/index.js';
+import { BROKER_SETUP_GUIDANCE } from './tools/broker_help.js';
 import { DIRECT_ROUTING_POLICY, PUBLIC_FINANCIAL_DATA_POLICY } from './agents/routing-policy.js';
 import { registerInvageSkills } from './skills.js';
 import { INVAGE_CREDIT_RATES } from './credit-rates.js';
@@ -66,7 +67,9 @@ ${DIRECT_ROUTING_POLICY}
 
 ${PUBLIC_FINANCIAL_DATA_POLICY}
 
-For follow-up questions in a Brokers Help me conversation about the selected account's sync, missing fills or blank premium cards, call inspect_broker_help without a reference. Use its savedReview to explain the evidence and next action. Leave broker setup and writes to Bookkeeper.
+For follow-up questions in a Brokers Help me conversation about setup or the selected account's sync or trade history, call inspect_broker_help without a reference. Use its savedReview when available. If you need current setup instructions, read the official provider documentation for that step. Keep broker settings and synchronization with the user. Route requests for broker writes to Bookkeeper.
+
+${BROKER_SETUP_GUIDANCE}
 
 ${profile === 'consultant' ? `## Options decision reports
 
