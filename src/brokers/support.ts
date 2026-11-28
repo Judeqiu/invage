@@ -233,11 +233,12 @@ type BrokerHelpReview = BrokerHelpReceipt['facts'] & {
   flexHistory?: { at: string; optionRows: number; executionRows: number; missingFields: string[]; missingExecutionDetail: boolean };
 };
 
-export async function reviewBrokerHelp(state: InvestorState, receipt: BrokerHelpReceipt, refreshAccount: boolean): Promise<BrokerHelpReview> {
+export async function reviewBrokerHelp(state: InvestorState, receipt: BrokerHelpReceipt, followUp: boolean): Promise<BrokerHelpReview> {
   const currentAccount = receipt.currentAccount ?? receipt.facts.mode === 'health_check';
   const { connectionId } = receipt;
-  const evidence = refreshAccount && currentAccount && connectionId
-    ? brokerHelpEvidence(state, { connectionId }, 'sync') ?? receipt : receipt;
+  const evidence = currentAccount && connectionId
+    ? brokerHelpEvidence(state, { connectionId, actionUnconfirmed: !followUp && receipt.facts.actionUnconfirmed }, 'sync') ?? receipt
+    : receipt;
   const conn = connectionId && readBrokerAccountModel(state).connections[connectionId];
   const account = conn && conn.account_id;
   if (!conn || !account || (!currentAccount && !receipt.runId)) return { ...evidence.facts };
