@@ -3123,11 +3123,10 @@ function updateLoading(step, info = {}) {
   loadUi.insights.textContent = details.join(' · ') || 'Preparing your dashboard…';
 }
 async function fetchDashboardWithProgress(signal, force = false, onSnapshot) {
-  const headers = { Accept: 'text/event-stream' };
-  const params = new URLSearchParams({ wire: '1', progress: '1', view: 'dashboard',
+  const response = await globalThis.DashboardDataRequest.read({
     selection: portfolioPayload ? selectedChannel : channelFromQuery(), date: selectedDate, layout: isWheelDesk ? 'wheel' : 'classic',
-    [force ? 'refresh' : 'preview']: '1' });
-  const response = await fetch(`${API}?${params}`, { credentials: 'include', signal, headers });
+    force,
+  }, signal);
   if (!response.ok) {
     throw new Error(response.status === 401 ? 'Your session has ended. Sign in again, then retry.' : 'The dashboard could not load. Please retry.');
   }
