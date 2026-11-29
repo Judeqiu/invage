@@ -191,12 +191,13 @@ Load skill \`bookkeeping\` for journal/reconcile/read recipes (including fund sc
 
 ${HELP_FIRST_AND_ASYNC_TASKS}`;
 
+function optionsBookkeeperContext(userId: string, ctx: EnrichMessageContext): string {
+  const channelHint = ctx.telegramUserId != null ? `telegram_user_id=${ctx.telegramUserId}` : ctx.slackUserId ? `slack_user_id="${ctx.slackUserId}"` : `user_id="${userId}"`;
+  return `[Options books context: user "${userId}". ${channelHint}. Use the relevant tool to read broker positions or fills when needed. Journal assignment cash only when requested. Verify writes.]\n`;
+}
+
 function bookkeeperContextPrefix(investor: InvestorState, ctx: EnrichMessageContext): string {
-  if (PROFILE === 'consultant') {
-    const optionLots = Object.values(getPortfolio(investor)).filter((holding) => holding.option != null).length;
-    const channelHint = ctx.telegramUserId != null ? `telegram_user_id=${ctx.telegramUserId}` : ctx.slackUserId ? `slack_user_id="${ctx.slackUserId}"` : ctx.userId ? `user_id="${ctx.userId}"` : '';
-    return `[Options books context: user "${investor.user.id}"; option lots recorded: ${optionLots}. ${channelHint}. Sync and reconcile broker option positions/fills; journal assignment cash only when requested. Verify writes.]\n`;
-  }
+  if (PROFILE === 'consultant') return optionsBookkeeperContext(investor.user.id, ctx);
   const portfolio = getPortfolio(investor);
   const n = Object.keys(portfolio).length;
   const cashes = getCashes(investor);
@@ -251,6 +252,9 @@ export const bookkeeperExtension: DomainExtension = {
   // No billing / webUi — host default (WalletStreet) owns shell, signup, Management.
 
   async enrichMessage(ctx: EnrichMessageContext): Promise<string> {
+    if (PROFILE === 'consultant' && ctx.userId && ctx.telegramUserId == null && !ctx.slackUserId) {
+      return `${optionsBookkeeperContext(ctx.userId, ctx)}\n\n${ctx.text}`;
+    }
     let investor: InvestorState | null = null;
     if (ctx.telegramUserId != null) {
       investor = await resolveUserByTelegramUser(ctx.telegramUserId) as InvestorState | null;

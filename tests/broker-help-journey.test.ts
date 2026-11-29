@@ -249,6 +249,18 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
   try {
     await once(server, 'listening');
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const readFullState = vi.spyOn(runtime.users, 'readById');
+    try {
+      const response = await nativeFetch(url + '/api/domain/invage/broker-help', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `bindrive_session=${sessions.at(-1)}` },
+        body: JSON.stringify({ broker_id: 'ibkr' }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ pageContext: { broker_help_id: expect.any(String) } });
+      expect(readFullState).not.toHaveBeenCalled();
+    } finally {
+      readFullState.mockRestore();
+    }
     browser = await puppeteer.launch({ executablePath: process.env.TEST_CHROMIUM_PATH ?? '/usr/bin/chromium',
       headless: true, args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
     for (const [i, action] of ['preview', 'sync', 'health', 'warning', 'setup', 'history'].entries()) {

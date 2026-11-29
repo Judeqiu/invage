@@ -39,7 +39,7 @@ import {
   patchBrokerSource, previewBrokerAccount, publicBrokerAccounts,
   readBrokerAccountModel, syncBrokerAccount,
 } from '../brokers/accounts.js';
-import { brokerHelpChat, readBrokerHelp, recordBrokerHelp, type BrokerHelpOperation, type BrokerHelpScope } from '../brokers/support.js';
+import { brokerHelpChat, readBrokerHelp, recordBrokerHelp, recordNewBrokerSetupHelp, type BrokerHelpOperation, type BrokerHelpScope } from '../brokers/support.js';
 
 function connectorIdParam(req: Request): string {
   const id = req.params.id;
@@ -224,15 +224,16 @@ export function createBrokerConnectionsRouter(): Router {
 
   router.post('/broker-help', async (req: Request, res: Response) => {
     try {
-      const { state } = await sessionInvestor(req);
       const { attempt_id, connection_id, run_id, source_id, broker_id, action_unconfirmed } = req.body ?? {};
-      const receipt = attempt_id !== undefined ? readBrokerHelp(state, attempt_id)
-        : connection_id !== undefined ? recordBrokerHelp(state, {
-          connectionId: connection_id, runId: run_id, actionUnconfirmed: action_unconfirmed === true,
-        }, 'sync')
-        : source_id !== undefined ? recordBrokerHelp(state, { sourceId: source_id }, 'setup')
-        : recordBrokerHelp(state, { brokerId: broker_id }, 'setup');
       res.setHeader('Cache-Control', 'private, no-store');
+      const owner = (req as Request & { user?: AuthUser }).user?.userId;
+      if (!owner) { jsonError(res, 401, 'not_authenticated', 'No session user.'); return; }
+      const receipt = attempt_id === undefined && connection_id === undefined && source_id === undefined
+        ? recordNewBrokerSetupHelp(owner, broker_id)
+        : await sessionInvestor(req).then(({ state }) => attempt_id !== undefined ? readBrokerHelp(state, attempt_id)
+          : connection_id !== undefined ? recordBrokerHelp(state, {
+            connectionId: connection_id, runId: run_id, actionUnconfirmed: action_unconfirmed === true,
+          }, 'sync') : recordBrokerHelp(state, { sourceId: source_id }, 'setup'));
       if (!receipt) { jsonError(res, 404, 'broker_help_unavailable', 'These broker diagnostics are no longer available.'); return; }
       res.json(brokerHelpChat(receipt));
     } catch (e) { accountError(res, e); }

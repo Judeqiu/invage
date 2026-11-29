@@ -1,7 +1,7 @@
 import { Type } from 'typebox';
 import { getConversation, getWebRunContext, loadSkill } from 'utarus';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
-import { readBrokerHelp, reviewBrokerHelp } from '../brokers/support.js';
+import { brokerHelpBindingMatches, findBrokerHelp, reviewBrokerHelp } from '../brokers/support.js';
 import { loadInvestor } from '../state/investor-store.js';
 
 type BrokerHelpEvidence = Awaited<ReturnType<typeof reviewBrokerHelp>>;
@@ -101,12 +101,12 @@ export function createInspectBrokerHelpTool() {
       const prior = messages.slice(0, Math.max(0, currentIndex)).reverse()
         .find(item => item.role === 'user' && typeof item.pageContext?.value.broker_help_id === 'string');
       const reference = attached ?? broker_help_id ?? prior?.pageContext?.value.broker_help_id;
-      const state = context?.userId && typeof reference === 'string' ? (await loadInvestor(context.userId)).state : undefined;
-      const receipt = state && readBrokerHelp(state, reference);
-      if (!state || !receipt) {
+      const receipt = context?.userId ? findBrokerHelp(context.userId, reference) : null;
+      const state = context?.userId && receipt?.connectionId ? (await loadInvestor(context.userId)).state : undefined;
+      if (!receipt || (state && !brokerHelpBindingMatches(state, receipt))) {
         return { content: [{ type: 'text', text: 'Diagnostics are unavailable for this account or connection.' }], details: null };
       }
-      const facts = await reviewBrokerHelp(state, receipt, attached !== receipt.id);
+      const facts: BrokerHelpEvidence = state ? await reviewBrokerHelp(state, receipt, attached !== receipt.id) : receipt.facts;
       const savedReview = brokerHistoryReview(facts).join('\n\n') || undefined;
       const evidence = { ...facts, savedReview,
         ...(facts.mode === 'troubleshooting' ? { triageSkill: loadSkill('broker-integration') } : {}) };

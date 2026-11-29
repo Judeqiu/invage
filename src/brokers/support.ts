@@ -135,21 +135,20 @@ function stringValues(value: unknown): string[] {
     ? Object.values(value).flatMap(stringValues) : [];
 }
 
-function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operation: BrokerHelpOperation,
+function brokerHelpEvidence(owner: string, state: InvestorState | undefined, scope: BrokerHelpScope, operation: BrokerHelpOperation,
   attempt?: BrokerHelpAttempt) {
-  const model = readBrokerAccountModel(state);
+  const model = state && readBrokerAccountModel(state);
   const connectionId = 'connectionId' in scope && typeof scope.connectionId === 'string' ? scope.connectionId : undefined;
-  const conn = connectionId && Object.hasOwn(model.connections, connectionId) ? model.connections[connectionId] : undefined;
+  const conn = connectionId && model && Object.hasOwn(model.connections, connectionId) ? model.connections[connectionId] : undefined;
   if ('connectionId' in scope && !conn) return null;
   const sourceId = conn?.source_id ?? ('sourceId' in scope && typeof scope.sourceId === 'string' ? scope.sourceId : undefined);
-  const source = sourceId && Object.hasOwn(model.sources, sourceId) ? model.sources[sourceId] : undefined;
+  const source = sourceId && model && Object.hasOwn(model.sources, sourceId) ? model.sources[sourceId] : undefined;
   if ('sourceId' in scope && !source) return null;
   const brokerId = conn?.broker_id ?? source?.broker_id ?? ('brokerId' in scope ? scope.brokerId : undefined);
   const broker = BROKER_CATALOG.find(def => def.id === brokerId);
   if (!broker) return null;
 
-  const owner = state.user.id;
-  const view = conn && publicBrokerAccounts(state).connections.find(account => account.id === connectionId);
+  const view = state && conn && publicBrokerAccounts(state).connections.find(account => account.id === connectionId);
   const explicitRun = 'runId' in scope ? scope.runId : undefined;
   const requestedRun = explicitRun === undefined ? attempt?.runId : explicitRun;
   if (requestedRun !== undefined && (!conn || typeof requestedRun !== 'string')) return null;
@@ -232,10 +231,16 @@ function brokerHelpEvidence(state: InvestorState, scope: BrokerHelpScope, operat
 }
 
 export function recordBrokerHelp(state: InvestorState, scope: BrokerHelpScope, operation: BrokerHelpOperation, attempt?: BrokerHelpAttempt) {
-  const evidence = brokerHelpEvidence(state, scope, operation, attempt);
+  return saveBrokerHelp(state.user.id, brokerHelpEvidence(state.user.id, state, scope, operation, attempt));
+}
+
+export function recordNewBrokerSetupHelp(owner: string, brokerId: unknown) {
+  return saveBrokerHelp(owner, brokerHelpEvidence(owner, undefined, { brokerId }, 'setup'));
+}
+
+function saveBrokerHelp(owner: string, evidence: ReturnType<typeof brokerHelpEvidence>) {
   if (!evidence) return null;
   const id = randomUUID();
-  const owner = state.user.id;
   const path = receiptPath(owner, id);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const receipt = { id, broker: evidence.facts.broker, ...evidence };
@@ -253,7 +258,7 @@ export async function reviewBrokerHelp(state: InvestorState, receipt: BrokerHelp
   const currentAccount = receipt.currentAccount ?? receipt.facts.mode === 'health_check';
   const { connectionId } = receipt;
   const evidence = currentAccount && connectionId
-    ? brokerHelpEvidence(state, { connectionId, actionUnconfirmed: !followUp && receipt.facts.actionUnconfirmed }, 'sync') ?? receipt
+    ? brokerHelpEvidence(state.user.id, state, { connectionId, actionUnconfirmed: !followUp && receipt.facts.actionUnconfirmed }, 'sync') ?? receipt
     : receipt;
   const conn = connectionId && readBrokerAccountModel(state).connections[connectionId];
   const account = conn && conn.account_id;
@@ -286,14 +291,20 @@ export async function reviewBrokerHelp(state: InvestorState, receipt: BrokerHelp
 }
 
 export function readBrokerHelp(state: InvestorState, id: unknown): ReturnType<typeof recordBrokerHelp> {
+  const receipt = findBrokerHelp(state.user.id, id);
+  return receipt && brokerHelpBindingMatches(state, receipt) ? receipt : null;
+}
+
+export function brokerHelpBindingMatches(state: InvestorState, receipt: BrokerHelpReceipt) {
+  if (!receipt.connectionId) return true;
+  const current = readBrokerAccountModel(state).connections[receipt.connectionId];
+  return !!current && bindingFingerprint(current) === receipt.binding;
+}
+
+export function findBrokerHelp(owner: string, id: unknown): BrokerHelpReceipt | null {
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return null;
   try {
-    const receipt = JSON.parse(readFileSync(receiptPath(state.user.id, id), 'utf8')) as NonNullable<ReturnType<typeof recordBrokerHelp>>;
-    if (receipt.connectionId) {
-      const current = readBrokerAccountModel(state).connections[receipt.connectionId];
-      if (!current || bindingFingerprint(current) !== receipt.binding) return null;
-    }
-    return receipt;
+    return JSON.parse(readFileSync(receiptPath(owner, id), 'utf8')) as BrokerHelpReceipt;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
