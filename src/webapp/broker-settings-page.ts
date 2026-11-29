@@ -13,13 +13,17 @@ export function brokerSettingsPayload(metadata: BrokerConnectionMetadata) {
 }
 
 export function brokerSettingsPage(staticDir: string, repository: PortfolioRepository): RequestHandler {
-  const template = readFileSync(join(staticDir, 'settings/brokers/index.html'), 'utf8');
+  const directory = join(staticDir, 'settings/brokers');
+  const template = readFileSync(join(directory, 'index.html'), 'utf8');
+  const script = readFileSync(join(directory, 'accounts.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
+  const initialDocument = template.replace(/<script data-broker-settings-client src="[^"]+"><\/script>/,
+    () => `<script>${script}</script>`);
   return async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const metadata = await repository.brokerConnectionMetadata(portfolioSessionUserId(req));
       const initial = JSON.stringify(brokerSettingsPayload(metadata)).replaceAll('<', '\\u003c');
-      res.type('html').send(template.replace('<!-- broker-settings-metadata -->',
+      res.type('html').send(initialDocument.replace('<!-- broker-settings-metadata -->',
         () => `<script type="application/json" id="broker-settings-metadata">${initial}</script>`));
     } catch {
       // The page's existing load/retry path reports metadata errors.
