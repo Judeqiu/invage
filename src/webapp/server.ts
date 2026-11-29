@@ -28,6 +28,8 @@ import { managerManifest } from '../management/api.js';
 import { createAdminInvitationsRouter } from '../management/admin-invitations.js';
 import { readBridgeRuntimeConfig } from '../../node_modules/utarus/dist/webapp/bridge-config.js';
 import { createTransport } from '../../node_modules/utarus/dist/lifecycle/transport.js';
+import { portfolioRepository } from '../state/projection-db.js';
+import { brokerSettingsPage } from './broker-settings-page.js';
 import type { Framework } from 'utarus';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -62,6 +64,11 @@ export function buildInvageApp(framework: Framework): Express {
   const app = express();
   if (framework.extension.webUi?.shell?.variant === 'trading') app.use(tradingShellFirstPaint);
   app.use(cookieParser());
+  const repository = portfolioRepository();
+  const webUi = framework.extension.webUi;
+  if (repository && webUi?.agentKey === 'invage' && webUi.staticDir) {
+    app.get('/domain-assets/invage/settings/brokers/index.html', requireAuth, brokerSettingsPage(webUi.staticDir, repository));
+  }
   if (readProductProfile() === 'consultant') app.use('/api/admin', createAdminInvitationsRouter());
   if (readProductProfile() === 'consultant') mountPublicSignupApi(app);
   app.get('/api/webui/manifest', requireAuth, personalRiskManifest,

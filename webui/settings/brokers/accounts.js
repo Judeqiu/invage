@@ -167,8 +167,8 @@ async function run(task, { sync, accountId, setup } = {}) {
     }
   }
 }
-async function load() {
-  data = await call('/broker-accounts');
+async function load(initial) {
+  data = initial ?? await call('/broker-accounts');
   if (managed) await loadHistory(managed, false);
   render();
 }
@@ -483,4 +483,5 @@ async function action(node) {
     }, { accountId: id });
   }
 }
-load().catch(e => error(e instanceof Error ? e.message : String(e)));
+const initialMetadata = document.getElementById('broker-settings-metadata');
+load(initialMetadata ? JSON.parse(initialMetadata.textContent) : undefined).catch(e => error(e instanceof Error ? e.message : String(e)));

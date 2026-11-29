@@ -1,5 +1,4 @@
 import { brokerSyncRetry, brokerSyncBinding } from '../brokers/sync-retries.js';
-import { readBrokerSyncConfig } from './dashboard-config.js';
 import { saveInvestor, type InvestorSnapshot } from '../state/investor-store.js';
 import { createBrokerSyncJobs } from '../brokers/sync-all.js';
 /**
@@ -13,6 +12,7 @@ import { loadSessionState, type AuthUser } from 'utarus';
 import { portfolioSessionUserId, readPortfolioSession } from './portfolio-session.js';
 import { portfolioRepository } from '../state/projection-db.js';
 import { prepareBrokerConnectionMetadata } from '../brokers/connection-metadata.js';
+import { brokerSettingsPayload } from './broker-settings-page.js';
 import {
   ChannelOffError,
   BrokerNotConfiguredError,
@@ -69,6 +69,16 @@ async function readBrokerConnectionMetadata(req: Request) {
   }
   const { state } = await sessionInvestor(req);
   return { userId: state.user.id, metadata: prepareBrokerConnectionMetadata(state) };
+}
+
+async function readBrokerConnectionsForSyncStatus(req: Request) {
+  if (portfolioRepository()) {
+    const { userId, metadata: { connections } } = await readBrokerConnectionMetadata(req);
+    return { userId, connections };
+  }
+  const { state } = await sessionInvestor(req);
+  return { userId: state.user.id,
+    connections: Object.entries(readBrokerAccountModel(state).connections).map(([id, connection]) => ({ ...connection, id })) };
 }
 
 function jsonError(
@@ -173,7 +183,7 @@ export function createBrokerConnectionsRouter(): Router {
 
   router.get('/broker-sync/status', async (req: Request, res: Response) => {
     try {
-      const { userId, metadata: { connections } } = await readBrokerConnectionMetadata(req);
+      const { userId, connections } = await readBrokerConnectionsForSyncStatus(req);
       const job = syncJobs.get(userId);
       const items = connections.map(conn => {
         const { id } = conn;
@@ -269,7 +279,7 @@ export function createBrokerConnectionsRouter(): Router {
     try {
       const { metadata } = await readBrokerConnectionMetadata(req);
       res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ ...metadata, catalog: publicBrokerCatalog(), automatic_sync: readBrokerSyncConfig(), egress_ipv4: readFlexEgressIpv4() });
+      res.json(brokerSettingsPayload(metadata));
     } catch (e) { accountError(res, e); }
   });
   const sourceScope = (req: Request) => ({ sourceId: req.params.id });
