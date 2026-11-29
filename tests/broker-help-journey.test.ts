@@ -61,7 +61,7 @@ const flexPrompt = ibkr.helpPrompt!;
 const setupQueryId = '417692';
 const ibkrSetupReplies = {
   access: 'Open Flex Web Service Configuration in IBKR and enable it. Copy the Current Token into Velovest and click Save access.',
-  account: 'Open Configure with AI in IBKR and paste the prompt below. Use Edit Manually to review the generated fields before saving.',
+  account: 'In IBKR, click Configure with AI. Paste the text below and click Generate Flex Query. You should see a preview.',
   select_account: 'Choose the account that matches the one you want to connect, give it a name, and click Add account.',
   preview: 'Click Preview. Check the cash currencies and look for anything Velovest says it cannot import.',
   import: 'Your Preview came back without warnings. Click Sync latest to save recent data, or Full sync if you want available trades from earlier dates.',
@@ -208,6 +208,7 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
         const instructions = payload.messages.find((message: { role: string }) =>
           message.role === 'system' || message.role === 'developer')?.content;
         expect(instructions).toContain('friendly teacher guiding a beginner');
+        expect(instructions).toContain('End the reply at that checkpoint.');
         expect(instructions).toContain("inspect the official page's images and captions");
       }
       if (phase === 1) {
