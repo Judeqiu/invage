@@ -10,6 +10,7 @@ import type { OptionEpisode } from '../brokers/option-history.js';
 import type { OptionExecution } from '../brokers/option-executions.js';
 import type { TradeJournalRow } from '../webapp/trades-v2-data.js';
 import { executionJournalWithRealizations } from '../webapp/execution-realizations.js';
+import type { BrokerConnectionMetadata } from '../brokers/connection-metadata.js';
 
 type Header = Pick<PortfolioProjection, 'userId' | 'version' | 'calculatedAt' | 'fingerprint'>;
 type DashboardDocument = ReturnType<typeof liveDashboard>;
@@ -84,6 +85,30 @@ export function createPortfolioRepository(pool: Pool) {
 
   return {
     source,
+    async brokerConnectionMetadata(userId: string) {
+      const { rows } = await pool.query<BrokerConnectionMetadata>(`
+        SELECT
+          COALESCE((SELECT jsonb_agg(metadata ORDER BY display_order)
+            FROM invage_portfolio.broker_access_metadata WHERE user_id=$1), '[]'::jsonb) AS sources,
+          COALESCE((SELECT jsonb_agg(metadata ORDER BY display_order)
+            FROM invage_portfolio.broker_connection_metadata WHERE user_id=$1), '[]'::jsonb) AS connections`, [userId]);
+      return rows[0];
+    },
+    writeBrokerConnectionMetadata(userId: string, prepare: (client: PoolClient) => Promise<BrokerConnectionMetadata>) {
+      return withTransaction(pool, async client => {
+        const owner = await client.query('SELECT id FROM utarus.users WHERE id=$1 FOR UPDATE', [userId]);
+        if (!owner.rowCount) throw new Error('Investor account unavailable');
+        const { sources, connections } = await prepare(client);
+        await client.query('DELETE FROM invage_portfolio.broker_connection_metadata WHERE user_id=$1', [userId]);
+        await client.query('DELETE FROM invage_portfolio.broker_access_metadata WHERE user_id=$1', [userId]);
+        await client.query(`INSERT INTO invage_portfolio.broker_access_metadata
+          SELECT $1, row->>'id', position, row
+          FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(row, position)`, [userId, JSON.stringify(sources)]);
+        await client.query(`INSERT INTO invage_portfolio.broker_connection_metadata
+          SELECT $1, row->>'id', row->>'source_id', row->>'channel', position, row
+          FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(row, position)`, [userId, JSON.stringify(connections)]);
+      });
+    },
     consistentRead<T>(operation: (client: PoolClient) => Promise<T>) {
       return withTransaction(pool, async client => {
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');

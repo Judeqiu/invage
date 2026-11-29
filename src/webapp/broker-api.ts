@@ -10,7 +10,9 @@ import { createBrokerSyncJobs } from '../brokers/sync-all.js';
 import { Router, text as textBody, type Request, type Response } from 'express';
 import { importOptionExecutions } from '../brokers/import-executions.js';
 import { loadSessionState, type AuthUser } from 'utarus';
-import { readPortfolioSession } from './portfolio-session.js';
+import { portfolioSessionUserId, readPortfolioSession } from './portfolio-session.js';
+import { portfolioRepository } from '../state/projection-db.js';
+import { prepareBrokerConnectionMetadata } from '../brokers/connection-metadata.js';
 import {
   ChannelOffError,
   BrokerNotConfiguredError,
@@ -37,7 +39,7 @@ import { checkWebullToken, createWebullToken, parseWebullRegion, type WebullCred
 import type { InvestorState } from '../state/portfolio-state.js';
 import {
   addBrokerAccount, addBrokerSource, BrokerAccountSyncFailure, discoverBrokerAccounts, patchBrokerAccount,
-  patchBrokerSource, previewBrokerAccount, publicBrokerAccounts,
+  patchBrokerSource, previewBrokerAccount, publicBrokerCatalog,
   readBrokerAccountModel, syncBrokerAccount,
 } from '../brokers/accounts.js';
 import { brokerHelpChat, readBrokerHelp, recordBrokerHelp, recordNewBrokerSetupHelp, type BrokerHelpOperation, type BrokerHelpScope } from '../brokers/support.js';
@@ -57,6 +59,16 @@ async function sessionInvestor(req: Request): Promise<InvestorSnapshot> {
   }
   const snapshot = await loadSessionState(req);
   return { state: snapshot.state as InvestorState, revision: snapshot.revision };
+}
+
+async function readBrokerConnectionMetadata(req: Request) {
+  const repository = portfolioRepository();
+  if (repository) {
+    const userId = portfolioSessionUserId(req);
+    return { userId, metadata: await repository.brokerConnectionMetadata(userId) };
+  }
+  const { state } = await sessionInvestor(req);
+  return { userId: state.user.id, metadata: prepareBrokerConnectionMetadata(state) };
 }
 
 function jsonError(
@@ -161,9 +173,10 @@ export function createBrokerConnectionsRouter(): Router {
 
   router.get('/broker-sync/status', async (req: Request, res: Response) => {
     try {
-      const snapshot = await readPortfolioSession(req, true);
-      const job = syncJobs.get(snapshot.state.user.id);
-      const items = Object.entries(readBrokerAccountModel(snapshot.state).connections).map(([id, conn]) => {
+      const { userId, metadata: { connections } } = await readBrokerConnectionMetadata(req);
+      const job = syncJobs.get(userId);
+      const items = connections.map(conn => {
+        const { id } = conn;
         const progress = job?.status === 'running' ? job.accounts.find(account => account.id === id)?.status : undefined;
         return {
           id, label: `${getBrokerConnector(conn.broker_id).displayName} · ${conn.label}`,
@@ -241,24 +254,22 @@ export function createBrokerConnectionsRouter(): Router {
   });
   router.get('/broker-catalog', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
-      res.json({ brokers: publicBrokerAccounts(snapshot.state).catalog });
+      const user = (req as Request & { user?: AuthUser }).user;
+      if (!user?.userId) { jsonError(res, 401, 'unauthorized', 'No session user.'); return; }
+      res.json({ brokers: publicBrokerCatalog() });
     } catch (e) { accountError(res, e); }
   });
   router.get('/broker-access', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
       res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ sources: publicBrokerAccounts(snapshot.state).sources });
+      res.json({ sources: (await readBrokerConnectionMetadata(req)).metadata.sources });
     } catch (e) { accountError(res, e); }
   });
   router.get('/broker-accounts', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
-      const data = publicBrokerAccounts(snapshot.state);
+      const { metadata } = await readBrokerConnectionMetadata(req);
       res.setHeader('Cache-Control', 'private, no-store');
-      res.json({ ...data, automatic_sync: readBrokerSyncConfig(), egress_ipv4: readFlexEgressIpv4(),
-        connections: data.connections.map(c => ({ ...c, latest_raw_data: latestBrokerRawData(snapshot.state.user.id, c.channel) })) });
+      res.json({ ...metadata, catalog: publicBrokerCatalog(), automatic_sync: readBrokerSyncConfig(), egress_ipv4: readFlexEgressIpv4() });
     } catch (e) { accountError(res, e); }
   });
   const sourceScope = (req: Request) => ({ sourceId: req.params.id });

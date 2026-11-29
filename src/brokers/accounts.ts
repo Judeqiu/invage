@@ -232,16 +232,20 @@ function publicValue(value: string | undefined, secret: boolean): { configured: 
   if (!secret) return { configured: true, value };
   return value.length >= 4 ? { configured: true, last4: value.slice(-4) } : { configured: true };
 }
-export function publicBrokerAccounts(state: InvestorState) {
-  const model = readBrokerAccountModel(state);
-  return {
-    catalog: BROKER_CATALOG.map(def => ({
+export function publicBrokerCatalog() {
+  return BROKER_CATALOG.map(def => ({
       id: def.id, display_name: def.displayName, capability: def.capability,
       fields: def.credentialFields.map(f => ({ id: f.id, label: f.label, type: f.type, required: f.required,
         role: configFields(def.id).has(f.id) ? 'connection' : 'source', help: f.help, widget: f.widget, format: f.format })),
       help_steps: def.helpSteps, help_notes: def.helpNotes, help_href: def.helpHref, help_prompt: def.helpPrompt,
       help_href_label: def.helpHrefLabel,
-    })),
+    }));
+}
+
+export function publicBrokerAccounts(state: InvestorState) {
+  const model = readBrokerAccountModel(state);
+  return {
+    catalog: publicBrokerCatalog(),
     sources: Object.entries(model.sources).map(([id, source]) => ({
       id, broker_id: source.broker_id,
       credentials: Object.fromEntries(getBrokerConnector(source.broker_id).credentialFields

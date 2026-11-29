@@ -7,6 +7,26 @@ CREATE TABLE IF NOT EXISTS invage_portfolio.sources (
   settings jsonb NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS invage_portfolio.broker_access_metadata (
+  user_id uuid NOT NULL REFERENCES utarus.users(id) ON DELETE CASCADE,
+  access_id text NOT NULL,
+  display_order integer NOT NULL,
+  metadata jsonb NOT NULL,
+  PRIMARY KEY (user_id, access_id)
+);
+
+CREATE TABLE IF NOT EXISTS invage_portfolio.broker_connection_metadata (
+  user_id uuid NOT NULL REFERENCES utarus.users(id) ON DELETE CASCADE,
+  connection_id text NOT NULL,
+  access_id text NOT NULL,
+  channel text NOT NULL,
+  display_order integer NOT NULL,
+  metadata jsonb NOT NULL,
+  PRIMARY KEY (user_id, connection_id),
+  UNIQUE (user_id, channel),
+  FOREIGN KEY (user_id, access_id) REFERENCES invage_portfolio.broker_access_metadata(user_id, access_id)
+);
+
 -- Source rows are replaced by Utarus in the same transaction as the account
 -- revision. Keep portfolio input identity independent of notes and scheduling.
 CREATE OR REPLACE FUNCTION invage_portfolio.set_source(owner_id uuid, source_revision bigint, source jsonb)
