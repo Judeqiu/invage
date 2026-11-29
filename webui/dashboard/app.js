@@ -3233,7 +3233,7 @@ async function load(force = false) {
     });
     payload = body; portfolioPayload = body;
     updateLoading(6, { positions: body.model?.live?.positionCount ?? body.model?.live?.positions?.length, tradeRecords: body.tradeRecordCount ?? body.optionAnalytics?.executions?.length, snapshots: body.model?.history?.length });
-    await paintLoadingStage();
+    if (!body.projectionGeneration) await paintLoadingStage();
     if (!optionDefaultApplied) {
       optionTab = 'open';
       optionDefaultApplied = true;

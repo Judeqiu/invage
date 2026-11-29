@@ -121,6 +121,17 @@ export function createPortfolioRepository(pool: Pool) {
         WHERE a.user_id = $1 AND p.kind = $2 AND g.version = $3`, [userId, kind, PROJECTION_VERSION]);
       return result.rows[0]?.value ?? null;
     },
+    async transactionJournalJson(userId: string) {
+      const result = await pool.query<{ value: string }>(`
+        SELECT part.value::text AS value ${sourceFrom}
+        JOIN invage_portfolio.active_generations a ON a.user_id=u.id
+        JOIN invage_portfolio.generations g ON g.id=a.generation_id
+        JOIN invage_portfolio.parts part ON part.generation_id=g.id AND part.kind='transactions'
+        WHERE u.id=$1 AND u.deleted_at IS NULL AND g.version=$2 AND g.snapshots_key=$3
+          AND g.source_fingerprint=s.fingerprint AND g.display_name=p.display_name`,
+      [userId, PROJECTION_VERSION, portfolioSnapshotsKey(userId)]);
+      return result.rows[0]?.value ?? null;
+    },
     async holding(userId: string, key: string) {
       const result = await pool.query<{ value: NonNullable<InvestorState['portfolio']>[string] }>(`
         SELECT data -> 'portfolio' -> $2::text AS value FROM utarus.user_extension_state WHERE user_id = $1`, [userId, key]);

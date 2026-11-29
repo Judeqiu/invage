@@ -373,9 +373,9 @@ export function createDashboardApiRouter(): Router {
       const id = await targetUserId(req, user);
       const repository = portfolioRepository();
       if (repository) {
-        const { projection } = await repository.read(id, ['transactions']);
-        if (!projection) throw new PortfolioProjectionUnavailable();
-        res.json(projection.transactions);
+        const journal = await repository.transactionJournalJson(id);
+        if (!journal) throw new PortfolioProjectionUnavailable();
+        res.type('json').send(journal);
       } else {
         const { saved } = await portfolioView(id, ['journal', 'tradeHistory']);
         res.json(executionJournalWithRealizations(saved.journal,saved.tradeHistory));
