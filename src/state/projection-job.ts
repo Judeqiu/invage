@@ -2,11 +2,13 @@ import { bindDatabaseRuntime, openDatabaseRuntime } from 'utarus/database';
 import { createPortfolioProjectionRefresher } from './portfolio-projections.js';
 import { loadInvestor } from './investor-store.js';
 import { openPortfolioRepository } from './projection-db.js';
+import { existsSync } from 'node:fs';
+import { projectionLocation } from './projection-files.js';
 import {
   portfolioFingerprint, portfolioSnapshotsKey, readDailyAggregateHistory, readPortfolioProjection, readPriorQuoteDashboard,
 } from './projection-store.js';
 
-async function run(userId: string, force: boolean) {
+async function run(userId: string, force: boolean, retainedOnly: boolean) {
   const database = await openDatabaseRuntime({ env: process.env, mode: 'personal', onError(error) { console.error('[portfolio/database]', error); } });
   const release = bindDatabaseRuntime(database);
   const { repository, close } = openPortfolioRepository(process.env);
@@ -19,11 +21,12 @@ async function run(userId: string, force: boolean) {
     };
     const current = (await repository.read(userId, [])).projection;
     if (current && !force) return;
-    if (!current && !force && !await repository.prior(userId, 'dashboard')) {
+    if (!current && !force && existsSync(projectionLocation(userId).file) && !await repository.prior(userId, 'dashboard')) {
       const original = await loadInvestor(userId);
       const retained = readPortfolioProjection(original.state);
       if (retained && original.revision === source.revision && await repository.publish(retained, input)) return;
     }
+    if (retainedOnly) return;
     const refresh = createPortfolioProjectionRefresher({}, {
       current: async () => false,
       priorQuotes: async id => await repository.prior(id, 'dashboard') ?? readPriorQuoteDashboard(id),
@@ -45,8 +48,8 @@ async function run(userId: string, force: boolean) {
   }
 }
 
-const [userId, force] = process.argv.slice(2);
-await run(userId, force === 'true').then(
+const [userId, mode] = process.argv.slice(2);
+await run(userId, mode === 'true', mode === 'retained').then(
   () => process.send?.({ ready: true }),
   error => {
     console.error('[portfolio/calculation]', error);
