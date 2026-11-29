@@ -9,11 +9,10 @@ function setup() {
   return {read:createReadModelStateLoader({identity,load,shared:()=>shared,namespace:()=>namespace}),load,identity,
     revise:()=>{revision++;},remove:()=>{deleted=true;},share:()=>{shared=true;},namespace:()=>{namespace='two';}};
 }
-it('checks current identity each time while reusing only the matching immutable revision',async()=>{
+it('checks current identity without retaining a completed full account read',async()=>{
   const s=setup();const first=await s.read(id);
-  expect(await s.read(id)).toBe(first);expect(s.identity).toHaveBeenCalledTimes(2);expect(s.load).toHaveBeenCalledOnce();
-  expect(Object.isFrozen(first.state.portfolio!.A)).toBe(true);
-  s.revise();expect((await s.read(id)).revision).toBe(2);expect(s.load).toHaveBeenCalledTimes(2);
+  expect(await s.read(id)).toEqual(first);expect(s.identity).toHaveBeenCalledTimes(2);expect(s.load).toHaveBeenCalledTimes(2);
+  s.revise();expect((await s.read(id)).revision).toBe(2);expect(s.load).toHaveBeenCalledTimes(3);
   s.remove();await expect(s.read(id)).rejects.toThrow('unavailable');
 });
 it('keeps different data roots and users separate and bypasses local revision caching for shared profiles',async()=>{

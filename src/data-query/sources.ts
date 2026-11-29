@@ -11,6 +11,8 @@ import { limits, type Query } from './engine.js';
 import type { InvestorSnapshot } from '../state/investor-store.js';
 import { optionRelationshipDatasets, loadOptionRelationshipDataset } from './option-relationships.js';
 import { channelAssetDatasets, loadChannelAssetDataset } from './channel-assets.js';
+import { portfolioRepository } from '../state/projection-db.js';
+import { PortfolioProjectionUnavailable } from '../state/projection-store.js';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const external = (description: string, source: string, fields: Record<string, Field> = recordFields): Dataset => ({
@@ -139,7 +141,15 @@ export async function loadQueryCatalog(snapshot: InvestorSnapshot, raw: unknown)
       const root = constrainedFinancialRoot(query.where);
       if (root !== undefined) dataset = scopedFinancialDataset('/' + root.replaceAll('~', '~0').replaceAll('/', '~1'));
     }
-  } else if (Object.hasOwn(channelAssetDatasets, name)) dataset = loadChannelAssetDataset(name, snapshot.state);
+  } else if (Object.hasOwn(channelAssetDatasets, name)) {
+    const repository = portfolioRepository();
+    if (!repository) dataset = loadChannelAssetDataset(name, snapshot.state);
+    else {
+      const saved = await repository.read(userId, ['dashboard']);
+      if (!saved.generationId || !saved.projection || saved.snapshot.revision !== snapshot.revision) throw new PortfolioProjectionUnavailable();
+      dataset = loadChannelAssetDataset(name, snapshot.state, { projection: saved.projection, version: saved.generationId });
+    }
+  }
   else if (Object.hasOwn(optionRelationshipDatasets, name)) dataset = loadOptionRelationshipDataset(name, snapshot.state, query.where);
   else if (Object.hasOwn(booksDatasets, name)) dataset = await loadBooksDataset(name, userId);
   else if (name === 'valuation_snapshots') {

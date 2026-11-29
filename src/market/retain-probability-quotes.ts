@@ -1,5 +1,6 @@
 import { matchingProbabilityQuote, type OptionProbabilityQuote } from './fetch-option-marks.js';
 import type { DashboardPayload } from '../webapp/dashboard-data.js';
+import type { SavedValuation } from '../state/projection-store.js';
 import { readFileSync } from 'node:fs';
 import { createContext, Script } from 'node:vm';
 
@@ -7,7 +8,7 @@ const context = createContext({});
 new Script(readFileSync(new URL('../../webui/option-probability.js', import.meta.url), 'utf8')).runInContext(context);
 
 /** Reuse evidence for the same account/contract, never a stored valuation mark. */
-export function retainProbabilityQuotes(dashboard: DashboardPayload, prior?: DashboardPayload): void {
+export function retainProbabilityQuotes(dashboard: DashboardPayload, prior?: Pick<SavedValuation['dashboard'], 'model'>): void {
   const previous = prior?.model?.live.positions ?? [];
   const now = Date.parse(dashboard.generatedAt);
   for (const position of dashboard.model?.live.positions ?? []) {

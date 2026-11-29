@@ -72,14 +72,16 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
+const moneyFormat = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 function money(n, ccy) {
   if (typeof n !== 'number' || !Number.isFinite(n)) {
     throw new Error('money(): amount must be a finite number.');
   }
-  const abs = Math.abs(n).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const abs = moneyFormat.format(Math.abs(n));
   const sign = n < 0 ? '−' : '';
   if (ccy && ccy !== 'USD') return `${sign}${abs} ${ccy}`;
   return `${sign}$${abs}`;

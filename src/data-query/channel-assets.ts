@@ -1,7 +1,7 @@
 import { field, type Dataset } from './catalog.js';
 import { channelAssetValues } from '../report/channel-asset-value.js';
 import { fundValuations } from '../report/fund-valuations.js';
-import { readPortfolioProjection, requirePortfolioProjection, portfolioProjectionSignature } from '../state/projection-store.js';
+import { readPortfolioProjection, requirePortfolioProjection, portfolioProjectionSignature, type SavedValuation } from '../state/projection-store.js';
 import type { InvestorState } from '../state/portfolio-state.js';
 
 const text=(description:string)=>field('string',description);
@@ -38,10 +38,12 @@ export const channelAssetDatasets:Record<string,Dataset>={
     source:text('Saved position value, saved native cash, saved broker cash, or investor_state when no valuation exists.'),source_path:text('JSON Pointer within the saved projection, or within investor_state when the source is investor_state.'),reason:text('Why this component is unresolved, if applicable.'),
   }),
 };
-export function loadChannelAssetDataset(name:string,state:InvestorState):Dataset {
+export function loadChannelAssetDataset(name:string,state:InvestorState, published?: { projection: SavedValuation; version: string }):Dataset {
   const definition=channelAssetDatasets[name];if(!definition)throw Error('Unknown channel asset dataset');
-  const projection=requirePortfolioProjection(state);
-  if(name==='fund_valuations')return {...definition,available:()=>state.portfolio!==undefined,source_version:portfolioProjectionSignature(projection),rows:()=>fundValuations(state,projection)};
+  const legacy = published ? undefined : requirePortfolioProjection(state);
+  const projection = published?.projection ?? legacy!;
+  const sourceVersion = published?.version ?? (legacy && portfolioProjectionSignature(legacy));
+  if(name==='fund_valuations')return {...definition,available:()=>state.portfolio!==undefined,source_version:sourceVersion,rows:()=>fundValuations(state,projection)};
   const result=channelAssetValues(state,projection);
-  return {...definition,available:()=>true,source_version:portfolioProjectionSignature(projection),rows:()=>name==='channel_asset_values'?result.rows:result.components.map(row=>({...row}))};
+  return {...definition,available:()=>true,source_version:sourceVersion,rows:()=>name==='channel_asset_values'?result.rows:result.components.map(row=>({...row}))};
 }

@@ -16,6 +16,7 @@ async function main(): Promise<void> {
   let projectionWorker: { stop: () => Promise<void> } | undefined;
   let brokerScheduler: { stop: () => Promise<void> } | undefined;
   let premarketScheduler: { stop: () => Promise<void> } | undefined;
+  let projectionDatabase: { close: () => Promise<void> } | undefined;
   let stopping: Promise<void> | undefined;
   let startup: Promise<void>;
   const stop = (error?: unknown): Promise<void> => {
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
       try { await Promise.all([brokerScheduler?.stop(), premarketScheduler?.stop()]); await webTransport?.stop(); if (framework) await framework.stop(); }
       finally {
         try { await projectionWorker?.stop(); }
-        finally { release(); await database.close(); }
+        finally { release(); await Promise.all([database.close(), projectionDatabase?.close()]); }
       }
     })();
     return stopping;
@@ -49,9 +50,12 @@ async function main(): Promise<void> {
     const profile = readProductProfile();
     const agents = buildFrameworkAgentList(profile);
     const { readAccountConfiguration } = await import('./accounts.js');
-    framework = await createFramework({ database, startTaskScheduler: false, accounts: readAccountConfiguration(process.env), defaultAgentId: HOST_AGENT_ID, agents });
+    const accounts = readAccountConfiguration(process.env);
+    framework = await createFramework({ database, startTaskScheduler: false, accounts, defaultAgentId: HOST_AGENT_ID, agents });
     if (stopping) return;
     console.log(`[Invage] profile=${profile} agents=${agents.map(agent => agent.id).join(',')}`);
+    const portfolio = accounts.mode === 'local' ? (await import('./state/projection-db.js')).openPortfolioRepository(process.env) : undefined;
+    projectionDatabase = portfolio;
     if (process.env.WEBAPP_PORT) {
       const port = Number(process.env.WEBAPP_PORT);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid WEBAPP_PORT');
@@ -62,7 +66,13 @@ async function main(): Promise<void> {
     }
     if (stopping) return;
     const { startPortfolioProjectionWorker } = await import('./state/portfolio-projections.js');
-    projectionWorker = startPortfolioProjectionWorker();
+    if (portfolio) {
+      const { createProjectionProcessRefresher } = await import('./state/projection-process.js');
+      projectionWorker = startPortfolioProjectionWorker(createProjectionProcessRefresher(),
+        async id => !(await portfolio.repository.read(id, [])).projection);
+    } else {
+      projectionWorker = startPortfolioProjectionWorker();
+    }
     if (process.env.INVAGE_DISABLE_SCHEDULERS !== 'true') {
       framework.startTaskScheduler();
       const { startBrokerSyncScheduler } = await import('./brokers/scheduler.js');

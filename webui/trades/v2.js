@@ -3,7 +3,9 @@
   const state = { open:null, history:null, transactions:null, view:'transactions', action:'all', busy:false, channel:channelFromQuery(), strategy:'all', status:'all', collapsedMonths:new Set() };
   if (state.channel === 'merged') state.channel = 'all';
   const name = ch => ({ all:'All platforms', ibkr:'IBKR', moomoo:'moomoo', tiger:'Tiger', webull:'Webull', default:'Unassigned' })[ch] || ch;
-  const num = v => v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toLocaleString('en-US',{ maximumFractionDigits:4 });
+  const numberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
+  const monthFormat = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
+  const num = v => v == null || !Number.isFinite(Number(v)) ? '—' : numberFormat.format(Number(v));
   const amt = (v, c) => v == null || !c || !Number.isFinite(Number(v)) ? '—' : money(Number(v),c);
   const pct = v => v == null ? '—' : `${v.toFixed(2)}%`;
   const tone = v => v == null ? '' : Number(v) > 0 ? 'up' : Number(v) < 0 ? 'down' : '';
@@ -62,7 +64,10 @@
     const basis = e.realization ? e.realization.net === null ? 'Before fees · fees incomplete' : 'After recorded fees' : e.effect === 'close' ? 'Opening match unavailable' : '';
     return `<tr data-row="${esc(r.id)}"><td>${esc(e.executed_at.replace('T',' '))}</td><td><button type="button" class="row-link" data-detail="${esc(r.id)}">${esc(e.underlying+' '+e.expiry+' '+M.formatDecimal(e.strike)+' '+e.right.toUpperCase())}</button><small>${esc(e.execution_id)}</small></td><td>${badge(r.action,['unknown','mixed'].includes(e.effect) ? 'warning' : '')}</td><td>${esc(M.formatDecimal(e.contracts))}</td><td class="${tone(e.gross_premium)}">${esc(detailMoney(e.gross_premium))}</td><td>${esc(detailMoney(e.commission))}</td><td>${esc(detailMoney(e.net_premium))}</td><td class="${tone(pnl)}">${esc(amt(pnl,e.currency))}${basis ? `<small>${esc(basis)}</small>` : ''}</td><td>${esc(e.currency)}</td><td>${esc(name(e.channel))}<small>${esc(e.account_id)}</small></td></tr>`;
   }
+  let releaseViewport;
   function render() {
+    releaseViewport?.();
+    releaseViewport = undefined;
     controls();
     const selected = filters(), rows = state.view === 'transactions' ? M.filterTransactions(dataRows(),selected) : M.filter(dataRows(),selected);
     // Calendar filters only change visibility; keep earlier opening cash in the running balance.
@@ -75,14 +80,14 @@
       'Net cash':state.view === 'transactions' ? 'This fill’s gross cash plus its signed fees or rebates, in the reported currency. Unknown fees leave net cash unavailable. This is transaction cash flow, not realised profit.' : 'Cumulative dated opening premiums starting at zero in the selected broker, strategy, ticker, right and currency scope, before fees. Year/month filters and collapsed months retain earlier cash carry. A single native currency is required. Same-day rows use stable ID order, not execution time. Missing cash or multiple opening dates make subsequent balances unavailable.',
       'Premium in':'Signed opening option cash before fees. Long option purchases are negative. Snapshot cost is never substituted for missing fills.' };
     let body = '';
-    if (state.view === 'transactions') body = `<tbody>${rows.map(transactionRow).join('')}</tbody>`;
-    else if (state.view === 'history') body = `<tbody>${rows.map(historyRow).join('')}</tbody>`;
+    const rowRenderer = state.view === 'transactions' ? transactionRow : state.view === 'history' ? historyRow : null;
+    if (rowRenderer) body = '<tbody></tbody>';
     else for (const year of M.groups(rows)) {
       const count = n => `${n} ${n === 1 ? 'entry' : 'entries'}`;
       body += `<tbody class="year-group"><tr class="group"><th colspan="11" scope="rowgroup"><span>${esc(year.year === 'Unknown' ? 'Entry date unavailable' : year.year)} <span class="group-count">· ${count(year.count)}</span></span></th></tr></tbody>`;
       for (const group of year.months) {
         if (group.month === 'Unknown') {body += `<tbody aria-label="Entries with no confirmed opening date">${group.entries.map(r => openRow(r,balances)).join('')}</tbody>`;continue;}
-        const title = new Date(group.month+'-01T12:00:00Z').toLocaleDateString('en-US',{month:'short',timeZone:'UTC'}).toUpperCase()+'-'+year.year;
+        const title = monthFormat.format(new Date(group.month+'-01T12:00:00Z')).toUpperCase()+'-'+year.year;
         const expanded = !state.collapsedMonths.has(group.month), bodyId = 'month-entries-'+group.month;
         const totals = M.monthTotals(group.entries,balances);
         body += `<tbody class="month-summary-group" aria-label="${esc(title)} totals">` + totals.map((total,i) => {
@@ -96,6 +101,10 @@
     const loaded = state[state.view];
     if (!rows.length) body = `<tbody><tr><td class="empty" colspan="${columns.length}">${!loaded ? 'Loading journal records…' : dataRows().length ? 'No entries match these filters.' : state.view === 'transactions' ? 'No imported option transactions recorded yet.' : state.view === 'open' ? 'No open options on the books.' : 'No completed contracts or unresolved history recorded yet.'}</td></tr></tbody>`;
     $('journalTable').innerHTML = `<table class="journal-table${state.view === 'transactions' ? ' transaction-table' : ''}"><caption class="sr-only">${state.view === 'transactions' ? 'Individual opening and closing option transactions' : state.view === 'open' ? 'Open option book grouped by opening year and month' : 'Option history'} in each broker’s native currency</caption><thead><tr>${columns.map(c => `<th scope="col"><span class="col-label">${esc(c)}</span>${tips[c] ? help(c,tips[c]) : ''}</th>`).join('')}</tr></thead>${body}</table>`;
+    if (rowRenderer && rows.length) {
+      const scroll = $('journalTable');
+      releaseViewport = globalThis.TradeRowViewport.mount(scroll.querySelector('table'), scroll, rows, rowRenderer, markSelection);
+    }
     $('journalTable').setAttribute('aria-busy',String(!loaded));
     markSelection();
     $('entryCount').textContent = `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`;

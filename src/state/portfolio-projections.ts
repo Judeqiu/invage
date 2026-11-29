@@ -1,7 +1,7 @@
 import { attachDailyChanges } from '../report/daily-changes.js';
 import { buildBrokerProjections } from '../report/broker-projections.js';
 import { getAccountAuthority } from '../../node_modules/utarus/dist/database/binding.js';
-import { loadInvestorForRead } from './read-model-state.js';
+import { loadInvestor } from './investor-store.js';
 import { portfolioRefreshDeferred, registerPortfolioRefresher } from './projection-events.js';
 import { portfolioFingerprint, readDailyAggregateHistory, readPriorQuoteDashboard, PROJECTION_VERSION, readPortfolioProjection, writePortfolioProjection, type PortfolioProjection } from './projection-store.js';
 import { retainProbabilityQuotes } from '../market/retain-probability-quotes.js';
@@ -16,11 +16,29 @@ import { projectionLocation } from './projection-files.js';
 import { demoWorkbookForState, workbookJournal } from '../demo/workbook.js';
 import {completedDemo} from '../demo/completion.js';
 
-const runtime = { loadInvestor:loadInvestorForRead, loadDashboardForSlug, buildExecutionJournal, tradesOpenBook, tradesHistory,
+const runtime = { loadInvestor, loadDashboardForSlug, buildExecutionJournal, tradesOpenBook, tradesHistory,
   optionHistoryForState, prepareOptionRelationships, buildPageProjections, buildTradeProjections, buildBrokerProjections };
 
+type ProjectionWriter = {
+  current(state: import('./portfolio-state.js').InvestorState): Promise<boolean>;
+  priorQuotes(userId: string): Promise<Parameters<typeof retainProbabilityQuotes>[1]>;
+  priorHistory(userId: string): Promise<NonNullable<PortfolioProjection['dailyAggregateHistory']>>;
+  publish(entry: PortfolioProjection): Promise<boolean>;
+};
+
+const diskWriter: ProjectionWriter = {
+  current: async state => Boolean(readPortfolioProjection(state)),
+  priorQuotes: async userId => readPriorQuoteDashboard(userId),
+  priorHistory: async userId => readDailyAggregateHistory(userId),
+  async publish(entry) {
+    writePortfolioProjection(entry);
+    await prepareDashboardWireFile(projectionLocation(entry.userId).file);
+    return true;
+  },
+};
+
 /** Serial per-user writes; recheck the source before publishing an atomic generation. */
-export function createPortfolioProjectionRefresher(overrides: Partial<typeof runtime> = {}) {
+export function createPortfolioProjectionRefresher(overrides: Partial<typeof runtime> = {}, writer = diskWriter) {
   const deps = { ...runtime, ...overrides };
   const pending = new Map<string, Promise<void>>();
   function refresh(userId: string, force = false): Promise<void> {
@@ -29,11 +47,11 @@ export function createPortfolioProjectionRefresher(overrides: Partial<typeof run
       for (let attempt = 0; attempt < 3; attempt++) {
         const snapshot = await deps.loadInvestor(userId);
         const fingerprint = portfolioFingerprint(snapshot.state);
-        if (!force && readPortfolioProjection(snapshot.state)) return;
+        if (!force && await writer.current(snapshot.state)) return;
         const state = snapshot.state;
         const relationships = await deps.prepareOptionRelationships(state);
         const dashboard = await deps.loadDashboardForSlug(userId, undefined, undefined, undefined, { snapshot, relationships });
-        retainProbabilityQuotes(dashboard, readPriorQuoteDashboard(userId));
+        retainProbabilityQuotes(dashboard, await writer.priorQuotes(userId));
         const optionHistory = deps.optionHistoryForState(state);
         const tradeHistory = deps.tradesHistory({ ...state, option_observations: optionHistory.observations,
           option_events: optionHistory.events }, relationships.groups.flatMap(g => g.relationships));
@@ -53,10 +71,8 @@ export function createPortfolioProjectionRefresher(overrides: Partial<typeof run
           tradeHistory: { ...tradeHistory, aggregates: deps.buildTradeProjections(tradeHistory.rows, true), gaps: [...optionHistory.gaps, ...relationships.historyGaps] }, optionHistory, relationships };
         const latest = await deps.loadInvestor(userId);
         if (portfolioFingerprint(latest.state) !== fingerprint) continue;
-        attachDailyChanges(entry, readDailyAggregateHistory(userId));
-        writePortfolioProjection(entry);
-        await prepareDashboardWireFile(projectionLocation(userId).file);
-        return;
+        attachDailyChanges(entry, await writer.priorHistory(userId));
+        if (await writer.publish(entry)) return;
       }
       throw new Error('Portfolio changed repeatedly during calculation; background refresh will retry.');
     });
@@ -68,8 +84,10 @@ export function createPortfolioProjectionRefresher(overrides: Partial<typeof run
 }
 
 /** Backfill existing accounts at startup; repair missing/outdated projections off the request path. */
-export function startPortfolioProjectionWorker() {
-  const refresh = createPortfolioProjectionRefresher();
+export function startPortfolioProjectionWorker(
+  refresh = createPortfolioProjectionRefresher(),
+  requiresRefresh: (userId: string) => Promise<boolean> = async () => true,
+) {
   const unregister = registerPortfolioRefresher(refresh);
   let active: Promise<void> | undefined;
   let stopped = false;
@@ -79,7 +97,7 @@ export function startPortfolioProjectionWorker() {
       for (const userId of await getAccountAuthority().users.listIds('active')) {
         if (stopped) break;
         if (portfolioRefreshDeferred(userId)) continue;
-        try { await refresh(userId); } catch (error) { console.error('[portfolio/projection] refresh', userId, error); }
+        try { if (await requiresRefresh(userId)) await refresh(userId); } catch (error) { console.error('[portfolio/projection] refresh', userId, error); }
       }
     })().catch(error => console.error('[portfolio/projection] scan', error)).finally(() => { active = undefined; });
   };

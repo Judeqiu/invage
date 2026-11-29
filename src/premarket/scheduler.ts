@@ -5,6 +5,7 @@ import { withBrokerSyncLease } from '../brokers/sync-lease.js';
 import { validDate } from '../brokers/option-executions.js';
 import { loadInvestor } from '../state/investor-store.js';
 import { premarketOptionsEnabled } from '../webapp/experience-settings.js';
+import { portfolioRepository } from '../state/projection-db.js';
 import { dueSession, readTradingDay } from './session.js';
 import { scanPremarket } from './scan.js';
 import { atomicWrite, missingFile, readJson, removeIfPresent, saveReportNote, sendReportLink,
@@ -27,7 +28,7 @@ export async function runPremarketScans(now = new Date(), overrides: PremarketRu
   const enabled = [];
   for (const userId of await deps.listUserIds()) {
     try {
-      const snapshot = await deps.loadInvestor(userId);
+      const snapshot = await (portfolioRepository()?.source(userId) ?? deps.loadInvestor(userId));
       if (premarketOptionsEnabled(snapshot.state)) enabled.push(snapshot.state.user.id);
     } catch { console.error('[premarket] Could not read a user setting'); }
   }

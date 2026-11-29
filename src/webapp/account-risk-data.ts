@@ -1,5 +1,6 @@
 import type { InvestorState } from '../state/portfolio-state.js';
 import type { DashboardPayload } from './dashboard-data.js';
+import type { SavedValuation } from '../state/projection-store.js';
 import { readBrokerAccountModel } from '../brokers/accounts.js';
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -9,7 +10,10 @@ const day = (value: string) => {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0,10) === date ? parsed : NaN;
 };
 const age = (date: string | undefined, now: Date) => date && Number.isFinite(day(date)) ? Math.floor((now.getTime() - day(date)) / 86400000) : null;
-export function buildAccountRisk(state: InvestorState, payload: DashboardPayload, now = new Date()) {
+type RiskValuation = Pick<DashboardPayload, 'generatedAt' | 'connectionMetrics' | 'brokerAsOf' | 'brokerChannels'> &
+  Pick<SavedValuation['dashboard'], 'model'>;
+
+export function buildAccountRisk(state: InvestorState, payload: RiskValuation, now = new Date()) {
   const live = payload.model?.live;
   const valuationDate = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
   const connections = Object.values(readBrokerAccountModel(state).connections);

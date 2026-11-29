@@ -5,6 +5,7 @@ import { listUserIds } from 'utarus';
 import { loadInvestor, saveInvestor } from '../state/investor-store.js';
 import { brokerBatchAccounts as accounts, captureBrokerBatchSnapshot, finishBrokerSyncBatch } from './sync-batch.js';
 import { brokerSyncInProgress, readBrokerAccountModel, syncBrokerAccount } from './accounts.js';
+import { portfolioRepository } from '../state/projection-db.js';
 
 const runtime = { readBrokerSyncConfig, listUserIds, loadInvestor, saveInvestor, syncBrokerAccount,
   brokerSyncInProgress,
@@ -26,7 +27,8 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
     await withBrokerSyncBatchNotifications(notice, async () => {
       let claimed = false;
       try {
-        const snapshot = await deps.loadInvestor(slug);
+        const eligibility = await (portfolioRepository()?.source(slug, true) ?? deps.loadInvestor(slug));
+        let snapshot = eligibility;
         const eligible = accounts(snapshot.state);
         if (!Object.keys(eligible).length) return;
         let batch = snapshot.state.daily_broker_sync;
@@ -38,6 +40,10 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
         }
         const completed = batch;
         if (completed.completed_at && Object.entries(eligible).every(([id, key]) => completed.synced_accounts[id] === key)) return;
+        if (portfolioRepository()) {
+          snapshot = await deps.loadInvestor(slug);
+          if (snapshot.revision !== eligibility.revision) throw new Error('Broker schedule changed while preparing the batch');
+        }
         delete batch.completed_at;
         batch.lease_until = new Date(now.getTime() + LEASE_MS).toISOString();
         snapshot.state.daily_broker_sync = batch;

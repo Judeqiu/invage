@@ -1,0 +1,92 @@
+import { readFileSync } from 'node:fs';
+import { createContext, Script } from 'node:vm';
+import type { PortfolioProjection } from './projection-store.js';
+import type { DashboardPayload } from '../webapp/dashboard-data.js';
+import { dashboardHistoryStatus } from '../webapp/dashboard-trade-history.js';
+
+const codec = createContext({});
+new Script(readFileSync(new URL('../../webui/portfolio-wire.js', import.meta.url), 'utf8')).runInContext(codec);
+export const encodePortfolio = (value: unknown): string => JSON.stringify(codec.PortfolioWire.encode(value));
+
+export function encodeWheelScope(value: unknown): string {
+  const { view, premium, realized, stalePuts, assignmentObligation, risk, monthly, openBook, dailyChanges,
+    workbookRiskCapital } = value as Record<string, unknown>;
+  // The Wheel Desk consumes monthly premiums and wheel risk, while the classic
+  // dashboard also renders contribution detail and its own risk calculation.
+  return encodePortfolio({
+    view, premium, realized, stalePuts, assignmentObligation, openBook, dailyChanges, workbookRiskCapital,
+    risk: { wheel: (risk as { wheel?: unknown } | undefined)?.wheel },
+    monthly: { byMonth: (monthly as { byMonth?: unknown } | undefined)?.byMonth },
+  });
+}
+
+export function liveDashboard(dashboard: DashboardPayload) {
+  const {
+    aggregatedViews, model, optionAnalytics, premiumJournal, pageProjections,
+    ...header
+  } = dashboard;
+  return {
+    ...header,
+    model: model && { ...model, history: model.history.map(({ date, brokerAsOf }) => ({ date, brokerAsOf })) },
+    tradeRecordCount: optionAnalytics?.executions.length,
+  };
+}
+
+export function currentPositions(dashboard: DashboardPayload) {
+  const { productProfile, productName, slug, displayName, generatedAt, empty, message,
+    demoCompletion, brokerChannels, brokerAsOf, equityPrices, optionTradeDetails,
+    connectionMetrics, warnings, pageProjections } = dashboard;
+  return {
+    productProfile, productName, slug, displayName, generatedAt, empty, message, demoCompletion,
+    brokerChannels, brokerAsOf, equityPrices, optionTradeDetails, connectionMetrics, warnings, pageProjections,
+    model: dashboard.model && { live: dashboard.model.live },
+  };
+}
+
+export function projectionScoping(projection: PortfolioProjection) {
+  const brokerChannels: Record<string, string[]> = {};
+  const lastObservations: Record<string, { observed_at: string; as_of: string }> = {};
+  const observedChannels = new Set<string>();
+  for (const [broker, scope] of Object.entries(projection.brokers)) brokerChannels[broker] = scope.channels;
+  for (const observation of projection.optionHistory.observations) {
+    observedChannels.add(observation.channel);
+    if (observation.source !== 'broker') continue;
+    const previous = lastObservations[observation.connection_id];
+    if (!previous || observation.observed_at > previous.observed_at) {
+      lastObservations[observation.connection_id] = { observed_at: observation.observed_at, as_of: observation.as_of };
+    }
+  }
+  return { brokerChannels, lastObservations, observedChannels: [...observedChannels],
+    historySummary: {
+      optionGaps: projection.optionHistory.gaps, tradeGaps: projection.tradeHistory.gaps,
+      tradeAvailable: projection.tradeHistory.available,
+    },
+  };
+}
+
+export function optionHistoryRows(projection: PortfolioProjection) {
+  const rows: Array<{
+    kind: 'episode' | 'trade'; ordinal: number; channel: string; account_id: string;
+    underlying: string; option_right: string; side: string; expiry: string; strike: number | null;
+    event_date: string; status: string; historical: boolean; search_label: string; value: unknown;
+  }> = [];
+  for (const [ordinal, value] of projection.optionHistory.episodes.entries()) {
+    const { underlying, right, side, expiry, strike } = value.contract;
+    rows.push({
+      kind: 'episode', ordinal, channel: value.channel, account_id: value.account_id, underlying, option_right: right,
+      side, expiry, strike, event_date: value.first_seen_absent ?? value.last_seen_open, status: value.status,
+      historical: value.first_seen_absent != null, search_label: `${underlying} ${expiry} ${strike}`.toUpperCase(), value,
+    });
+  }
+  for (const [ordinal, value] of projection.tradeHistory.rows.entries()) {
+    const { channel, accountId, underlying, right, side, expiry, strike } = value;
+    const status = dashboardHistoryStatus(value);
+    rows.push({
+      kind: 'trade', ordinal, channel, account_id: accountId, underlying, option_right: right, side, expiry,
+      strike: Number.isFinite(Number(strike)) ? Number(strike) : null,
+      event_date: value.lastTrade ?? value.brokerDate ?? value.observedSince ?? '', status,
+      historical: status !== 'open', search_label: `${underlying} ${expiry} ${strike}`.toUpperCase(), value,
+    });
+  }
+  return rows;
+}

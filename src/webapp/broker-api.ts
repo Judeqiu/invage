@@ -10,6 +10,7 @@ import { createBrokerSyncJobs } from '../brokers/sync-all.js';
 import { Router, text as textBody, type Request, type Response } from 'express';
 import { importOptionExecutions } from '../brokers/import-executions.js';
 import { loadSessionState, type AuthUser } from 'utarus';
+import { readPortfolioSession } from './portfolio-session.js';
 import {
   ChannelOffError,
   BrokerNotConfiguredError,
@@ -152,7 +153,7 @@ export function createBrokerConnectionsRouter(): Router {
   });
   router.get('/broker-sync', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
+      const snapshot = await readPortfolioSession(req);
       res.setHeader('Cache-Control', 'private, no-store');
       res.json(syncJobs.get(snapshot.state.user.id));
     } catch (e) { accountError(res, e); }
@@ -160,7 +161,7 @@ export function createBrokerConnectionsRouter(): Router {
 
   router.get('/broker-sync/status', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
+      const snapshot = await readPortfolioSession(req, true);
       const job = syncJobs.get(snapshot.state.user.id);
       const items = Object.entries(readBrokerAccountModel(snapshot.state).connections).map(([id, conn]) => {
         const progress = job?.status === 'running' ? job.accounts.find(account => account.id === id)?.status : undefined;
@@ -354,7 +355,7 @@ export function createBrokerConnectionsRouter(): Router {
   });
   router.get('/broker-accounts/:id/sync-history', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
+      const snapshot = await readPortfolioSession(req, true);
       const conn = readBrokerAccountModel(snapshot.state).connections[String(req.params.id)];
       if (!conn) throw new Error('Unknown broker connection.');
       const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
@@ -364,7 +365,7 @@ export function createBrokerConnectionsRouter(): Router {
   });
   router.get('/broker-accounts/:id/raw-data', async (req: Request, res: Response) => {
     try {
-      const snapshot = await sessionInvestor(req);
+      const snapshot = await readPortfolioSession(req, true);
       const conn = readBrokerAccountModel(snapshot.state).connections[String(req.params.id)];
       if (!conn) throw new Error('Unknown broker connection.');
       const runId = typeof req.query.run === 'string' ? req.query.run : undefined;

@@ -2,7 +2,7 @@ import { addDecimals } from '../brokers/option-executions.js';
 import { historyProduct } from '../brokers/history-values.js';
 import { readBrokerAccountModel } from '../brokers/accounts.js';
 import { getPortfolio, holdingInstrument, type InvestorState } from '../state/portfolio-state.js';
-import type { PortfolioProjection } from '../state/projection-store.js';
+import type { SavedValuation } from '../state/projection-store.js';
 import { resolveDashboardChannel } from './dashboard-model.js';
 
 /** Decimal representation of a saved finite number, including exponential notation.
@@ -26,7 +26,7 @@ export interface ChannelAssetComponent {
  * cashBalances are explicitly native and are converted once using its saved FX.
  * No cost, broker NAV substitution, option mark, fee or execution cash is added.
  */
-export function channelAssetValues(state: InvestorState, projection: PortfolioProjection) {
+export function channelAssetValues(state: InvestorState, projection: SavedValuation) {
   const live=projection.dashboard.model?.live;
   if(!live)throw Error('Saved portfolio valuation has no itemized live model');
   const reportingCurrency=live.reportingCurrency??null;

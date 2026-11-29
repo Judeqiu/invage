@@ -1,10 +1,10 @@
 import { getPortfolio,holdingInstrument,type InvestorState } from '../state/portfolio-state.js';
-import type { PortfolioProjection } from '../state/projection-store.js';
+import type { SavedValuation } from '../state/projection-store.js';
 import { resolveDashboardChannel } from './dashboard-model.js';
 import { savedDecimal } from './channel-asset-value.js';
 
 /** All recorded funds retain queryable values, independently of MMF eligibility. */
-export function fundValuations(state:InvestorState,projection:PortfolioProjection){
+export function fundValuations(state:InvestorState,projection:SavedValuation){
   const live=projection.dashboard.model?.live;if(!live)throw Error('Saved fund valuation unavailable');
   const reporting=live.reportingCurrency??null;
   return Object.entries(getPortfolio(state)).filter(([,h])=>holdingInstrument(h)==='fund').map(([key,h])=>{

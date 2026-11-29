@@ -1,5 +1,4 @@
 import type { BrokerProjection } from '../report/broker-projections.js';
-import { freezeReadModel,isFrozenReadModel } from './freeze-read-model.js';
 import {projectionLocation as location,projectionFileSignature} from './projection-files.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -30,12 +29,17 @@ export interface PortfolioProjection {
   optionHistory: ReturnType<typeof optionHistoryForState>;
   relationships: ReturnType<typeof optionRelationshipsForState>;
 }
+
+export type SavedValuation = Pick<PortfolioProjection, 'userId' | 'fingerprint' | 'calculatedAt'> & {
+  dashboard: Pick<DashboardPayload, 'warnings' | 'brokerAsOf' | 'connectionMetrics' | 'equityPrices'> & {
+    model: Pick<NonNullable<DashboardPayload['model']>, 'live'> | null;
+  };
+};
 /** Excludes scheduler claims, logs and journal notes; these do not alter financial aggregates. */
-const frozenFingerprints=new WeakMap<InvestorState,{snapshots:string;fingerprint:string}>();
-export function portfolioFingerprint(state: InvestorState): string {
+export function portfolioSnapshotsKey(userId: string): string {
   let snapshots: unknown = null;
   try {
-    const directory = join(resolveDataRoot(), 'drive', state.user.id);
+    const directory = join(resolveDataRoot(), 'drive', userId);
     const index = readFileSync(join(directory, 'snapshots.json'), 'utf8');
     const files: unknown = JSON.parse(index);
     snapshots = [index, Array.isArray(files) ? files.map(file => {
@@ -44,9 +48,11 @@ export function portfolioFingerprint(state: InvestorState): string {
       return [file, stat.size.toString(), stat.mtimeNs.toString(), stat.ctimeNs.toString()];
     }) : null];
   } catch { /* Missing or corrupt snapshot history is reported by the calculation pipeline. */ }
-  const frozen=isFrozenReadModel(state),snapshotKey=JSON.stringify(snapshots);
-  const prior=frozen?frozenFingerprints.get(state):undefined;
-  if(prior?.snapshots===snapshotKey)return prior.fingerprint;
+  return JSON.stringify(snapshots);
+}
+
+export function portfolioFingerprint(state: InvestorState): string {
+  const snapshotKey = portfolioSnapshotsKey(state.user.id);
   const connections = Object.fromEntries(Object.entries(state.broker_connections ?? {}).map(([id, conn]) => {
     const { sync_schedule, ...rest } = conn as import('./portfolio-state.js').BrokerAccountConnection;
     return [id, rest];
@@ -54,23 +60,19 @@ export function portfolioFingerprint(state: InvestorState): string {
   const fingerprint=createHash('sha256').update(JSON.stringify([PROJECTION_VERSION, CALCULATION_VERSION, state.user.id, state.profile.display_name,
     state.portfolio, state.cash, state.deposits, (state as unknown as { treasury: unknown }).treasury,
     connections, state.broker_history, state.option_executions, state.option_events,
-    state.option_observations, state.option_identities, state.broker_statement_evidence, snapshots,
+    state.option_observations, state.option_identities, state.broker_statement_evidence, JSON.parse(snapshotKey),
     ...(state.demo_workbook ? [state.demo_workbook] : []), ...(completedDemo(state) ? [state.demo_completion] : [])])).digest('hex');
-  if(frozen)frozenFingerprints.set(state,{snapshots:snapshotKey,fingerprint});
   return fingerprint;
 }
-const projectionFiles = new Map<string, { signature: string; entry: PortfolioProjection }>();
 const projectionSignatures = new WeakMap<PortfolioProjection,string>();
 export const portfolioProjectionSignature = (entry:PortfolioProjection) => projectionSignatures.get(entry);
 function readProjectionFile(userId: string): PortfolioProjection {
   const file = location(userId).file;
   const signature = () => projectionFileSignature(file);
-  const before = signature(), cached = projectionFiles.get(file);
-  if (cached?.signature === before) return cached.entry;
-  const entry = freezeReadModel(JSON.parse(readFileSync(file, 'utf8')) as PortfolioProjection);
+  const before = signature();
+  const entry = JSON.parse(readFileSync(file, 'utf8')) as PortfolioProjection;
   if (before !== signature()) throw new Error('Saved generation changed while reading');
   projectionSignatures.set(entry,before);
-  projectionFiles.set(file, { signature: before, entry });
   return entry;
 }
 /** Read prior daily checkpoints even when source inputs have changed. Never used to serve page data. */
@@ -103,7 +105,6 @@ export function writePortfolioProjection(entry: PortfolioProjection): void {
   try {
     writeFileSync(temporary, JSON.stringify(entry), { mode: 0o600, flag: 'wx' });
     renameSync(temporary, file);
-    projectionFiles.delete(file);
   } finally { try { unlinkSync(temporary); } catch { /* Atomic rename consumed it. */ } }
 }
 export class PortfolioProjectionUnavailable extends Error {

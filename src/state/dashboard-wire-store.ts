@@ -7,19 +7,17 @@ import {projectionLocation,projectionFileSignature} from './projection-files.js'
 import {portfolioProjectionSignature,type PortfolioProjection} from './projection-store.js';
 const pending=new Map<string,Promise<void>>();
 const codecHash=createHash('sha256').update(readFileSync(new URL('../../webui/portfolio-wire.js',import.meta.url))).digest('hex');
-const cached=new Map<string,{signature:string;json:string}>();
 let queue:Promise<void>=Promise.resolve();
 function wireFile(source:string) {return join(resolveDataRoot(),'derived','portfolio-wire',basename(source));}
 function readPrepared(source:string,signature:string):string|null {
-  const file=wireFile(source),prior=cached.get(file);
-  if(prior?.signature===signature)return prior.json;
+  const file=wireFile(source);
   try {
     const raw=readFileSync(file,'utf8'),newline=raw.indexOf('\n');
     const [sourceSignature,version,checksum]=raw.slice(0,newline).split('\t');
     if(sourceSignature!==signature || version!==codecHash)return null;
     const json=raw.slice(newline+1);
     if(createHash('sha256').update(json).digest('hex')!==checksum)return null;
-    cached.set(file,{signature,json});return json;
+    return json;
   } catch{return null;}
 }
 /** Queue every generation, without blocking HTTP parsing or competing workers. */

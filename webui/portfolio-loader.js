@@ -1,7 +1,7 @@
 /* Same private snapshot/revalidation stream used by the dashboard. */
 (() => {
   async function load({ onSnapshot, onProgress, signal, refresh = false } = {}) {
-    const response = await fetch('/api/domain/invage/dashboard?wire=1&progress=1&' + (refresh ? 'refresh=1' : 'preview=1'), {
+    const response = await fetch('/api/domain/invage/dashboard?wire=1&progress=1&view=pages&' + (refresh ? 'refresh=1' : 'preview=1'), {
       credentials: 'include', signal, headers: { Accept: 'text/event-stream' },
     });
     if (!response.ok) throw new Error(response.status === 401 ? 'Your session has ended. Sign in again to view positions.' : 'Could not load your portfolio. Please retry.');

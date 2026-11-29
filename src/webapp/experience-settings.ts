@@ -3,6 +3,8 @@ import { Router, type RequestHandler } from 'express';
 import { loadSessionState, saveState, type AuthUser } from 'utarus';
 import type { InvestorState } from '../state/portfolio-state.js';
 import { loadInvestorForRead } from '../state/read-model-state.js';
+import { portfolioRepository } from '../state/projection-db.js';
+import { readPortfolioSession } from './portfolio-session.js';
 
 export function riskPageEnabled(state: Pick<InvestorState, 'experience_settings'>): boolean {
   return state.experience_settings?.account_risk === true;
@@ -21,7 +23,10 @@ export const personalRiskManifest: RequestHandler = async (req, res, next) => {
   let enabled = false;
   try {
     const user=(req as typeof req & {user?:AuthUser}).user;
-    if(user?.userId)enabled=riskPageEnabled((await loadInvestorForRead(user.userId)).state);
+    if(user?.userId) {
+      const snapshot = await (portfolioRepository() ? readPortfolioSession(req) : loadInvestorForRead(user.userId));
+      enabled = riskPageEnabled(snapshot.state);
+    }
   }
   catch { /* A missing preference or unavailable state must never enable the page. */ }
   res.setHeader('Cache-Control', 'private, no-store');
@@ -45,7 +50,7 @@ export function createExperienceSettingsRouter(): Router {
   });
   router.get('/', async (req, res) => {
     try {
-      const snapshot = await loadSessionState(req);
+      const snapshot = await readPortfolioSession(req);
       res.json({account_risk:riskPageEnabled(snapshot.state as InvestorState),show_daily_changes:dailyChangesEnabled(snapshot.state as InvestorState),premarket_options:premarketOptionsEnabled(snapshot.state as InvestorState),revision:snapshot.revision});
     } catch {res.status(503).json({message:'Your settings could not be loaded. Please retry.'});}
   });

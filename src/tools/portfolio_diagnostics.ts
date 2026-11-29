@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { channelIdParams, resolveInvestorFromChannel, type ChannelIds } from './channel.js';
-import { inspectPortfolioProjection, portfolioFingerprint, type PortfolioProjection } from '../state/projection-store.js';
+import { inspectPortfolioProjection, portfolioFingerprint, PortfolioProjectionUnavailable, type SavedValuation } from '../state/projection-store.js';
+import { portfolioRepository } from '../state/projection-db.js';
 import { refreshPortfolioAfterSync } from '../state/projection-events.js';
 import { loadInvestor, saveInvestor, type InvestorSnapshot } from '../state/investor-store.js';
 import { getPortfolio } from '../state/portfolio-state.js';
@@ -16,7 +17,7 @@ export const CALCULATION_GUIDE = `\nFor any displayed financial figure, call ins
 const result = (details: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(details) }], details });
 const failure = (e: unknown) => result({ error: e instanceof Error ? e.message : String(e) });
 
-export function calculationEvidence(snapshot: InvestorSnapshot, saved: PortfolioProjection, section: string, channel = MERGED_CHANNEL_VIEW, scopeChannels?: string[]) {
+export function calculationEvidence(snapshot: InvestorSnapshot, saved: SavedValuation, section: string, channel = MERGED_CHANNEL_VIEW, scopeChannels?: string[]) {
   const whole = saved.dashboard.model?.live;
   if (!whole) throw new Error('Saved dashboard has no valuation model');
   const live = filterLiveByChannel(whole, channel);
@@ -56,6 +57,23 @@ export function calculationEvidence(snapshot: InvestorSnapshot, saved: Portfolio
     issues: live.issues };
 }
 
+async function savedCalculation(snapshot: InvestorSnapshot) {
+  const repository = portfolioRepository();
+  if (!repository) {
+    const { entry } = inspectPortfolioProjection(snapshot.state);
+    return { entry, historical: async (date: string, channel: string) => {
+      const row = entry.dashboard.model?.history.find(row => row.date === date);
+      if (!row) return undefined;
+      const scope = entry.dashboard.aggregatedViews?.[date]?.[channel] as { view?: unknown } | undefined;
+      return { view: scope?.view, broker_as_of: row.brokerAsOf, nav_sources: row.navSources };
+    } };
+  }
+  const saved = await repository.read(snapshot.state.user.id, ['dashboard', 'brokers'], { retained: true });
+  const id = saved.generationId;
+  if (!saved.projection || !id) throw new PortfolioProjectionUnavailable();
+  return { entry: saved.projection, historical: (date: string, channel: string) => repository.historicalView(id, date, channel) };
+}
+
 export function createCalculationTools(write = false): AgentTool[] {
   const read: AgentTool = {
     name: 'inspect_portfolio_calculation', label: 'Inspect Portfolio Calculation',
@@ -63,16 +81,17 @@ export function createCalculationTools(write = false): AgentTool[] {
     parameters: Type.Object({ ...channelIdParams, section: Type.Optional(Type.Union(['summary','positions','issues','sources','replay'].map(x => Type.Literal(x)))), channel: Type.Optional(Type.String()), broker_id: Type.Optional(Type.String()), calculated_at: Type.Optional(Type.String()), snapshot_date: Type.Optional(Type.String()) }),
     async execute(_id, raw) { try {
       const p = raw as ChannelIds & { section?: string; channel?: string; broker_id?: string; calculated_at?: string; snapshot_date?: string };
-      const snapshot = await resolveInvestorFromChannel(p); const { entry } = inspectPortfolioProjection(snapshot.state);
+      const snapshot = await resolveInvestorFromChannel(p);
+      const { entry, historical } = await savedCalculation(snapshot);
       if (p.calculated_at && p.calculated_at !== entry.calculatedAt) throw new Error(`Requested generation ${p.calculated_at} is not retained as the current dashboard; retained generation is ${entry.calculatedAt}. Do not substitute it for the selected snapshot. Query raw_files/source_records for retained reconciliation receipts or the original valuation snapshot.`);
       if (p.channel && p.channel !== MERGED_CHANNEL_VIEW && !entry.dashboard.model?.live.channels.includes(p.channel)) throw new Error('Unknown saved account channel');
       if (p.snapshot_date) {
         if (p.broker_id) throw new Error('Historical broker totals are not retained as a combined broker scope; inspect its exact account channels for this date instead');
-        const row=entry.dashboard.model?.history.find(row=>row.date===p.snapshot_date);
-        if (!row) throw new Error('Requested historical snapshot is not retained');
-        const scope=entry.dashboard.aggregatedViews?.[p.snapshot_date]?.[p.channel??MERGED_CHANNEL_VIEW] as {view?:unknown}|undefined;
-        if (!scope?.view) throw new Error('Requested historical account scope is not retained; do not substitute current data');
-        return result({calculated_at:entry.calculatedAt,snapshot_date:p.snapshot_date,channel:p.channel??MERGED_CHANNEL_VIEW,source:'saved_historical_snapshot',view:scope.view,broker_as_of:row.brokerAsOf,nav_sources:row.navSources,note:'These are stored historical values. Current holdings, fresh prices and live broker totals are not substituted.'});
+        const row = await historical(p.snapshot_date, p.channel ?? MERGED_CHANNEL_VIEW);
+        if (!row?.view) throw new Error('Requested historical account scope is not retained; do not substitute current data');
+        return result({ calculated_at: entry.calculatedAt, snapshot_date: p.snapshot_date,
+          channel: p.channel ?? MERGED_CHANNEL_VIEW, source: 'saved_historical_snapshot', ...row,
+          note: 'These are stored historical values. Current holdings, fresh prices and live broker totals are not substituted.' });
       }
       const broker = p.broker_id ? entry.brokers[p.broker_id] : undefined;
       if (p.broker_id && !broker) throw new Error('Unknown saved broker scope');
@@ -100,11 +119,11 @@ export function createCalculationTools(write = false): AgentTool[] {
       const p = raw as ChannelIds & { expected_revision: number; reason: string }; const snapshot = await resolveInvestorFromChannel(p);
       if (snapshot.revision !== p.expected_revision) throw new Error('Source revision changed; inspect again');
       if (!p.reason?.trim()) throw new Error('Repair reason required');
-      const before = inspectPortfolioProjection(snapshot.state).entry;
+      const before = (await savedCalculation(snapshot)).entry;
       const status = await refreshPortfolioAfterSync(snapshot.state.user.id, true);
       const after = await loadInvestor(snapshot.state.user.id);
       return result({ status: status.status, reason: p.reason, before: calculationEvidence(snapshot, before, 'summary'),
-        after: status.status === 'ready' ? calculationEvidence(after, inspectPortfolioProjection(after.state).entry, 'summary') : null });
+        after: status.status === 'ready' ? calculationEvidence(after, (await savedCalculation(after)).entry, 'summary') : null });
     } catch (e) { return failure(e); } },
   }, {
     name: 'correct_holding', label: 'Correct Holding From Evidence',

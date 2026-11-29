@@ -197,6 +197,10 @@ let loading = false;
 
 /* ---------- formatting ---------- */
 
+const integerFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const strikeFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 21 });
+const decimalFormats = new Map();
+
 function reportingCcyCode(view) {
   if (view && view.fxApplied && view.reportingCurrency) return view.reportingCurrency;
   if (view && view.reportingCurrency) return view.reportingCurrency;
@@ -206,7 +210,7 @@ function reportingCcyCode(view) {
 
 function fmtMoney0(n, ccy) {
   if (n == null || !Number.isFinite(Number(n))) return '—';
-  const abs = Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const abs = integerFormat.format(Number(n));
   if (ccy && ccy !== 'USD') return `${abs} ${ccy}`;
   return '$' + abs;
 }
@@ -214,10 +218,12 @@ function fmtMoney0(n, ccy) {
 function fmtPrettyMoney(n, ccy, digits = 2) {
   if (n == null || !Number.isFinite(Number(n))) return '—';
   const v = Number(n);
-  const abs = Math.abs(v).toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  });
+  let formatter = decimalFormats.get(digits);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    decimalFormats.set(digits, formatter);
+  }
+  const abs = formatter.format(Math.abs(v));
   const sign = v < 0 ? '-' : '';
   const code = (ccy || '').toUpperCase();
   if (code === 'SGD') return `${sign}S$${abs}`;
@@ -228,7 +234,7 @@ function fmtPrettyMoney(n, ccy, digits = 2) {
 function fmtStrikeMoney(n, ccy) {
   const value = Number(n);
   if (!Number.isFinite(value)) return '—';
-  const label = Math.abs(value).toLocaleString('en-US', { maximumSignificantDigits: 21 });
+  const label = strikeFormat.format(Math.abs(value));
   const sign = value < 0 ? '-' : '';
   const code = (ccy || '').toUpperCase();
   return code === 'SGD' ? `${sign}S$${label}` : !code || code === 'USD' ? `${sign}$${label}` : `${sign}${label} ${code}`;
@@ -565,16 +571,27 @@ function showTradeHistoryDetail(row) {
     </div>`;
 }
 
-function showOptionHistoryDetail(id) {
+let checkpointRequest = 0;
+async function showOptionHistoryDetail(id) {
+  const request = ++checkpointRequest;
   const trade = optionHistory.trades?.find(row => row.id === id);
   if (trade) { showTradeHistoryDetail(trade); return; }
   const row = optionHistory.episodes.find(item => item.id === id);
   if (!row) return;
-  const checkpoints = (payload?.model?.history || []).filter(snapshot =>
+  let checkpoints = (payload?.model?.history || []).filter(snapshot =>
     snapshot.positions?.some(p => p.instrument === 'option' && p.option &&
       p.channel === row.channel && p.option.underlying === row.contract.underlying &&
       p.option.right === row.contract.right && p.option.side === row.contract.side &&
       p.option.strike === row.contract.strike && p.option.expiry === row.contract.expiry)).map(s => s.date);
+  if (portfolioPayload?.projectionGeneration) {
+    const { underlying, right, side, strike, expiry } = row.contract;
+    const params = new URLSearchParams({ channel: row.channel, underlying, right, side, strike, expiry });
+    try {
+      const response = await fetch(`/api/domain/invage/dashboard-checkpoints?${params}`, { credentials: 'include' });
+      if (response.ok) checkpoints = await response.json();
+    } catch { /* The broker observations remain available independently. */ }
+    if (request !== checkpointRequest || !optionHistory.episodes.includes(row)) return;
+  }
   el.optionHistoryDetail.innerHTML = `<div class="history-detail"><h3>${escapeHtml(historyContractLabel(row))}</h3>
     <p><strong>Evidence:</strong> Last observed open ${optionDateLabel(row.last_seen_open)}${row.first_seen_absent ? `; first observed absent ${optionDateLabel(row.first_seen_absent)}` : ''}. ${row.matched_trade_pl ? 'Imported opening and closing fills reconcile to a flat position.' : row.events?.length ? 'Broker lifecycle records are listed below; partial or conflicting records do not establish a complete outcome.' : 'Disappearance alone does not establish a close, expiry, or assignment.'}</p>
     <p><strong>Broker observations:</strong></p><ul>${row.observations.map(o => `<li>${escapeHtml(o.as_of)} · ${o.units} contract${o.units === 1 ? '' : 's'} · broker mark ${fmtPrettyMoney(o.mark, row.contract.currency)}${o.source === 'prior_books' ? ' · prior books' : ''}</li>`).join('')}</ul>
@@ -1752,7 +1769,7 @@ function renderExpiryRisk(view, asOf) {
   if (!el.expiryRow) return;
   const hasOptions = (view.optionCount || 0) > 0;
   if (el.expiryBlock) el.expiryBlock.classList.toggle('hidden', !hasOptions);
-  window.OptionRiskView?.update({ payload, hasOptions, channel: selectedChannel, accountChannels: selectedBroker()?.channels.filter(channel => payload.model.live.positions.some(row => row.channel === channel)), date: selectedDate, isLive: view.isLive });
+  window.OptionRiskView?.update({ payload, hasOptions, channel: selectedChannel, accountChannels: selectedBroker()?.channels.filter(channel => view.positions.some(row => row.channel === channel)), date: selectedDate, isLive: view.isLive });
   if (el.expiryTitle) {
     const consultant = payload.productProfile === 'consultant';
     el.expiryTitle.innerHTML = consultant
@@ -2009,7 +2026,9 @@ function renderPremiumEngine(view) {
   if (!el.premiumEngine || !el.premiumBlock) return;
   el.premiumBlock.classList.remove('hidden');
   const date = view.isLive ? (payload.generatedAt || '').slice(0, 10) : view.label;
-  const data = recordedMonthlyData(view, date);
+  const data = isWheelDesk
+    ? { byMonth: new Map(savedDashboardScope(view).monthly.byMonth) }
+    : recordedMonthlyData(view, date);
   const ccy = reportingCcyCode(view);
   const showRecordedPnlByMonth = payload.dashboardConfig?.showRecordedPnlByMonth === true;
   el.premiumHead.innerHTML = sectionHead('Section 02', 'Premium engine',
@@ -2743,12 +2762,53 @@ function renderInsights(view) {
 
 /* ---------- orchestration ---------- */
 
-function renderDate(dateKey, channelKey = selectedChannel) {
+function installDashboardScope(body, scope) {
+  if (!scope) return;
+  const { broker, date, channel } = scope.location;
+  const views = { [date]: { [channel]: globalThis.PortfolioWire.decode(scope.encoded) } };
+  if (broker) {
+    if (body.brokerAggregates?.[broker]) body.brokerAggregates[broker].scopes = views;
+  } else body.aggregatedViews = views;
+}
+
+let scopeRequest = 0;
+async function renderDate(dateKey, channelKey = selectedChannel) {
+  const generation = portfolioPayload;
+  const request = ++scopeRequest;
   activateSelection();
   if (selectedBroker()) dateKey = 'live';
   if (!payload) return;
   if (!payload.model) { renderEmpty(payload); initChannelSelect(); renderChannelPills(); syncDateControls(); return; }
-  const view = buildView(dateKey, channelKey);
+  let view = buildView(dateKey, channelKey);
+  if (!view && generation?.projectionGeneration) {
+    syncDateControls();
+    const params = new URLSearchParams({ date: dateKey, selection: channelKey, layout: isWheelDesk ? 'wheel' : 'classic' });
+    try {
+      const response = await fetch(`/api/domain/invage/dashboard-scope?${params}`, { credentials: 'include' });
+      if (response.status === 404) return;
+      if (!response.ok) throw new Error('Could not load saved portfolio calculations.');
+      const result = await response.json();
+      if (request !== scopeRequest || generation !== portfolioPayload) return;
+      if (result.generation !== generation.projectionGeneration) {
+        if (!loading) void load(true);
+        return;
+      }
+      const broker = selectedBroker(channelKey);
+      if (broker && result.dashboard) broker.dashboard = result.dashboard;
+      installDashboardScope(generation, {
+        location: { broker: broker ? channelKey.slice(7) : '', date: dateKey, channel: broker ? MERGED_CHANNEL_VIEW : channelKey },
+        encoded: result.encoded,
+      });
+      activateSelection();
+      view = buildView(dateKey, channelKey);
+    } catch (error) {
+      if (request === scopeRequest) {
+        loadUi.error.textContent = error instanceof Error ? error.message : 'Could not load saved portfolio calculations.';
+        el.error.classList.remove('hidden');
+      }
+      return;
+    }
+  }
   if (!view) return;
 
   const chLabel = selectedBroker() ? selectionLabel() + ' · All accounts' :
@@ -2811,7 +2871,7 @@ function initChannelSelect() {
   }
 }
 
-function initDashboard(preserveSelection = false) {
+async function initDashboard(preserveSelection = false) {
   portfolioPayload = payload;
   const requested = preserveSelection ? selectedChannel : requestedSelection();
   selectedChannel = selectionOptions().some(option => option.id === requested) ? requested : MERGED_CHANNEL_VIEW;
@@ -2840,7 +2900,7 @@ function initDashboard(preserveSelection = false) {
   el.error.classList.add('hidden');
   el.dashboard.classList.remove('hidden');
 
-  renderDate(selectedDate, selectedChannel);
+  await renderDate(selectedDate, selectedChannel);
 }
 
 function renderEmpty(body) {
@@ -3062,35 +3122,23 @@ function updateLoading(step, info = {}) {
   if (step === 4 && info.total > 0) details.push(`Opening prices checked for ${info.processed} of ${info.total} stocks`);
   loadUi.insights.textContent = details.join(' · ') || 'Preparing your dashboard…';
 }
-// The app shell survives iframe navigation. Retain one complete response in
-// memory only, then require an authenticated generation match before displaying it.
-function dashboardMemory() {
-  try {
-    const owner = parent.location.origin === location.origin ? parent : window;
-    const key = Symbol.for('velovest.dashboard-response');
-    return { read: () => owner[key], write: value => { owner[key] = value; } };
-  } catch { return { read: () => null, write: () => {} }; }
-}
 async function fetchDashboardWithProgress(signal, force = false, onSnapshot) {
-  const memory = dashboardMemory();
-  const cached = force ? null : memory.read();
   const headers = { Accept: 'text/event-stream' };
-  if (cached?.etag) headers['If-None-Match'] = cached.etag;
-  const response = await fetch(`${API}?wire=1&progress=1${force ? '&refresh=1' : '&preview=1'}`, { credentials: 'include', signal, headers });
-  if (response.status === 304 && cached) return cached.payload;
-  const remember = body => {
-    const etag = response.headers.get('etag');
-    if (etag) memory.write({ etag, payload: body });
-    else memory.write(null);
-    return body;
-  };
+  const params = new URLSearchParams({ wire: '1', progress: '1', view: 'dashboard',
+    selection: portfolioPayload ? selectedChannel : channelFromQuery(), date: selectedDate, layout: isWheelDesk ? 'wheel' : 'classic',
+    [force ? 'refresh' : 'preview']: '1' });
+  const response = await fetch(`${API}?${params}`, { credentials: 'include', signal, headers });
   if (!response.ok) {
-    memory.write(null);
     throw new Error(response.status === 401 ? 'Your session has ended. Sign in again, then retry.' : 'The dashboard could not load. Please retry.');
   }
   // Older hosts and fixtures can still return the existing JSON response.
   if (!(response.headers.get('content-type') || '').includes('text/event-stream')) {
-    try { return remember(globalThis.PortfolioWire.decode(await response.json())); } catch { throw new Error('The dashboard response was interrupted. Please retry.'); }
+    try {
+      const body = globalThis.PortfolioWire.decode(await response.json());
+      installDashboardScope(body, body.dashboardScope);
+      delete body.dashboardScope;
+      return body;
+    } catch { throw new Error('The dashboard response was interrupted. Please retry.'); }
   }
   if (!response.body) throw new Error('No dashboard data was received. Please retry.');
   const reader = response.body.getReader();
@@ -3120,7 +3168,7 @@ async function fetchDashboardWithProgress(signal, force = false, onSnapshot) {
     }
   } finally { reader.releaseLock(); }
   if (!result || typeof result !== 'object') throw new Error('Loading stopped before the dashboard was ready. Please retry.');
-  return remember(result);
+  return result;
 }
 
 function paintLoadingStage() {
@@ -3184,14 +3232,14 @@ async function load(force = false) {
       historyStarted = true;
     });
     payload = body; portfolioPayload = body;
-    updateLoading(6, { positions: body.model?.live?.positions?.length, tradeRecords: body.optionAnalytics?.executions?.length, snapshots: body.model?.history?.length });
+    updateLoading(6, { positions: body.model?.live?.positionCount ?? body.model?.live?.positions?.length, tradeRecords: body.tradeRecordCount ?? body.optionAnalytics?.executions?.length, snapshots: body.model?.history?.length });
     await paintLoadingStage();
     if (!optionDefaultApplied) {
       optionTab = 'open';
       optionDefaultApplied = true;
     }
     if (body.empty || !body.model) renderEmpty(body);
-    else initDashboard(showingSnapshot);
+    else await initDashboard(showingSnapshot);
     loadUi.progress.setAttribute('aria-valuenow', '8');
     loadUi.progress.setAttribute('aria-valuetext', 'Dashboard ready');
     loadUi.fill.style.width = '100%';
