@@ -349,7 +349,8 @@ function optionInstrumentLabel(p) {
 function optionInstrumentButton(p, view, asOf) {
   const label = optionInstrumentLabel(p);
   const key = JSON.stringify([p.ticker, p.channel, view.isLive ? 'latest' : asOf]);
-  return `<button type="button" class="option-instrument-link" aria-expanded="false" data-option-key="${escapeHtml(key)}" data-option-label="${escapeHtml(label)}" data-option-title="${escapeHtml(label)}" data-option-context="${escapeHtml(`${p.channel} · ${p.units} contracts · Snapshot ${asOf}`)}" data-option-discuss="${escapeHtml(optionDiscussionPrompt(p, view, asOf))}" aria-label="Discuss ${escapeHtml(label)}, ${escapeHtml(p.channel)}" title="Discuss with AI"${pendingDiscussions.has(key) ? ' disabled' : ''}>${escapeHtml(label)}</button>`;
+  displayedOptionDiscussions.set(key, { position: p, isLive: view.isLive, asOf });
+  return `<button type="button" class="option-instrument-link" aria-expanded="false" data-option-key="${escapeHtml(key)}" data-option-label="${escapeHtml(label)}" data-option-title="${escapeHtml(label)}" data-option-context="${escapeHtml(`${p.channel} · ${p.units} contracts · Snapshot ${asOf}`)}" data-option-discuss aria-label="Discuss ${escapeHtml(label)}, ${escapeHtml(p.channel)}" title="Discuss with AI"${pendingDiscussions.has(key) ? ' disabled' : ''}>${escapeHtml(label)}</button>`;
 }
 
 function dailyChangeText(key, view) {
@@ -1591,6 +1592,7 @@ document.addEventListener('click', event => {
   void startOptionDiscussion(button);
 });
 
+const displayedOptionDiscussions = new Map();
 const pendingDiscussions = new Set();
 // Retain an immutable launch context so retry still targets its original snapshot.
 const discussionRequests = new Map();
@@ -1668,17 +1670,22 @@ async function startOptionDiscussion(button, retryRequestId) {
   if (discussion) {
     document.getElementById('optionChatStatus').textContent = '';
     button.dataset.optionRequestId = discussion.requestId;
-    discussionRequests.set(discussion.requestId, button.cloneNode(true));
     activeOptionDiscussionKey = key;
     optionDiscussionTrigger = button;
     sendOptionPanelMessage({ type: 'utarus:chat-panel:open', ...discussion });
     highlightOptionDiscussion();
     return;
   }
+  const displayed = displayedOptionDiscussions.get(key);
+  const text = button.dataset.cardPrompt || button.dataset.optionDiscuss ||
+    (displayed && optionDiscussionPrompt(displayed.position, { isLive: displayed.isLive, label: displayed.asOf }, displayed.asOf));
+  if (!text) return;
   pendingDiscussions.add(key);
   discussion = { requestId: retryRequestId || crypto.randomUUID(), title: button.dataset.optionTitle, context: button.dataset.optionContext };
   button.dataset.optionRequestId = discussion.requestId;
-  discussionRequests.set(discussion.requestId, button.cloneNode(true));
+  const retryButton = button.cloneNode(true);
+  if (retryButton.hasAttribute('data-option-discuss')) retryButton.dataset.optionDiscuss = text;
+  discussionRequests.set(discussion.requestId, retryButton);
   optionDiscussions.set(key, discussion);
   activeOptionDiscussionKey = key;
   optionDiscussionTrigger = button;
@@ -1694,7 +1701,7 @@ async function startOptionDiscussion(button, retryRequestId) {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: button.dataset.cardPrompt ?? button.dataset.optionDiscuss, composeSource: { kind: 'host_seed' } }),
+      body: JSON.stringify({ text, composeSource: { kind: 'host_seed' } }),
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.message || body.error || 'Chat is unavailable.');
@@ -1728,9 +1735,10 @@ function wheelRiskTable(rows, radar, view, asOf) {
   const right = ['all','put','call'].map(value => `<button type="button" class="chip-btn${riskRightFilter === value ? ' on' : ''}" data-risk-right="${value}" aria-pressed="${riskRightFilter === value}">${value === 'all' ? 'All' : value.toUpperCase()}</button>`).join('');
   const levels = [['all','All'],['danger','Act now >60%'],['warning','Caution'],['ok','Comfortable']].map(([value,label]) => `<button type="button" class="risk-filter risk-filter-${value}${riskLevelFilter === value ? ' on' : ''}" data-risk-level="${value}" aria-pressed="${riskLevelFilter === value}">${escapeHtml(label)}</button>`).join('');
   const columns = ['FIN INSTRUMENT','Pos','Days','Spot','Strike','Moneyness %',payload.demoCompletion ? 'Model vol' : 'IV','If Assigned','Prob. ITM','Last ($)','Avg Px','Market Value','Unrealized P&L (%)','Broker'];
+  const valuations = savedDashboardScope(view).optionValuations;
   const body = filtered.map(({p,spot,days,estimate,exposure}) => {
     const o = p.option, multiplier = Number(o.multiplier);
-    const economics = globalThis.OptionPosition.valuation(p);
+    const economics = valuations?.[p.ticker]?.broker;
     const mark = economics?.mark ?? NaN;
     const value = economics?.value ?? NaN;
     const cost = Number(p.avgCost) * Number(p.units);
@@ -2113,23 +2121,14 @@ function renderOpenOptions(view) {
   const prices = view.isLive ? payload?.equityPrices || {} : payload.demoCompletion
     ? Object.fromEntries(view.positions.filter(p=>p.option).map(p=>[p.option.underlying,p.option.underlying_mark])) : {};
   const columns = isWheelDesk ? ['FIN INSTRUMENT','Pos','Last ($)','PREMIUM / ROLL','Avg Px','MKT Value','Unrealized P&L (%)','Days','Opened','Spot','Entry Spot','Assignment','Broker'] : ['Financial instrument', 'Pos', 'Opened', 'Entry\nSpot', 'Current\nSpot', 'Assignment\nexposure', 'DTE', 'Trade cash flow ·\nBefore Fees', 'Open cost /\ncontract', 'Mark /\ncontract', 'Market\nvalue', 'Unrealized\nP&L', '% of max', 'Broker'];
-  const details = (p) => {
-    const o = p.option;
-    const units = Number(p.units);
-    const direction = o.side === 'short' ? -1 : 1;
-    const economics = globalThis.OptionPosition.valuation(p, view.isLive);
-    const mark = economics?.mark ?? NaN;
-    const premium = Number(p.avgCost) * units;
-    const marketValue = economics?.value ?? NaN;
-    const pl = economics?.pnl ?? NaN;
-    const exposure = o.side === 'short'
-      ? (o.right === 'put' ? 1 : -1) * o.strike * o.multiplier * units
-      : 0;
-    const asOf = view.isLive ? (payload?.generatedAt || '').slice(0, 10) : view.label;
+  const valuations = savedDashboardScope(view).optionValuations;
+  const details = p => {
+    const saved = valuations?.[p.ticker];
     const trade = view.isLive ? payload.optionTradeDetails?.[p.ticker] : null;
-    return { position: direction * units, premium, mark, marketValue, pl, exposure, trade,
-      dte: daysToExpiry(o.expiry, asOf),
-      captured: o.side === 'short' && premium > 0 ? (pl / premium) * 100 : null };
+    if (!saved) return { position: NaN, premium: NaN, mark: NaN, marketValue: NaN, pl: NaN, exposure: NaN, dte: null, captured: null, trade };
+    const pl = saved.pl ?? NaN;
+    return { ...saved, marketValue: saved.marketValue ?? NaN, pl, trade,
+      captured: p.option.side === 'short' && saved.premium > 0 ? (pl / saved.premium) * 100 : null };
   };
   let body = '';
   for (const m of months) {
@@ -2825,6 +2824,7 @@ async function renderDate(dateKey, channelKey = selectedChannel) {
   }
   syncDateControls();
 
+  displayedOptionDiscussions.clear();
   renderOverview(view);
   if (selectedBroker() && el.heroLead) el.heroLead.textContent += ' Broker totals reflect the latest sync; choose an account for saved dates.';
   setOptionTab(optionTab);

@@ -63,6 +63,8 @@ it('reads one authorized generation, preserves saved values and filters history 
     expect(await repository.history(read.generationId!, 'episode', filters)).toEqual({
       total: 1, rows: [projection.optionHistory.episodes[1]],
     });
+    await expect(repository.publish({ ...projection, calculatedAt: '2026-01-01T00:00:00Z' }, input)).resolves.toBe(true);
+    expect((await repository.read(owner, [])).generationId).toBe(read.generationId);
     await runtime.users.update({ ...state, experience_settings: { show_daily_changes: true } }, current.revision);
     const preference = await repository.read(owner, []);
     expect(preference.projection?.fingerprint).toBe(projection.fingerprint);

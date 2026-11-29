@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { InvestorSnapshot } from './investor-store.js';
 import type { InvestorState } from './portfolio-state.js';
 import { portfolioSnapshotsKey, PROJECTION_VERSION, type PortfolioProjection } from './projection-store.js';
-import { currentPositions, dashboardScopeWithRisk, encodePortfolio, encodeWheelScope, liveDashboard, optionHistoryRows, projectionScoping } from './projection-read-model.js';
+import { currentPositions, materializeDashboardScope, encodePortfolio, encodeWheelScope, liveDashboard, optionHistoryRows, projectionScoping } from './projection-read-model.js';
 import type { OptionEpisode } from '../brokers/option-history.js';
 import type { OptionExecution } from '../brokers/option-executions.js';
 import type { TradeJournalRow } from '../webapp/trades-v2-data.js';
@@ -156,8 +156,8 @@ export function createPortfolioRepository(pool: Pool) {
         filters.q, filters.offset, filters.limit]);
       return { total: Number(result.rows[0].total), rows: result.rows[0].rows };
     },
-    async checkpoints(generation: string, contract: { channel: string; underlying: string; right: string; side: string; strike: number; expiry: string }) {
-      const result = await pool.query<{ date: string }>(`
+    async checkpoints(generation: string, contract: { channel: string; underlying: string; right: string; side: string; strike: number; expiry: string }, connection: PoolClient) {
+      const result = await connection.query<{ date: string }>(`
         SELECT valuation_date::text AS date FROM invage_portfolio.valuation_snapshots
         WHERE generation_id = $1 AND value -> 'positions' @> $2::jsonb ORDER BY valuation_date`,
       [generation, JSON.stringify([{ instrument: 'option', channel: contract.channel, option: {
@@ -246,7 +246,7 @@ export function createPortfolioRepository(pool: Pool) {
         ]) {
           for (const [date, channels] of Object.entries(valuations ?? {})) {
             for (const [channel, value] of Object.entries(channels)) {
-              const page = dashboardScopeWithRisk(value);
+              const page = materializeDashboardScope(value, date === 'live' ? calculatedAt.slice(0, 10) : date);
               await client.query(`
                 INSERT INTO invage_portfolio.dashboard_scopes
                   (generation_id, broker_group, valuation_key, account_channel, value, wire, wheel_wire) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
@@ -270,13 +270,20 @@ export function createPortfolioRepository(pool: Pool) {
           await client.query('DELETE FROM invage_portfolio.generations WHERE id = $1', [generation]);
           return false;
         }
-        const previous = await client.query<{ generation_id: string }>(
-          'SELECT generation_id FROM invage_portfolio.active_generations WHERE user_id = $1', [userId]);
+        const previous = (await client.query<{ id: string; calculated_at: string; still_current: boolean }>(`
+          SELECT g.id, g.calculated_at, g.source_fingerprint = $2 AND g.display_name = $3
+            AND g.snapshots_key = $4 AND g.version = $5 AS still_current
+          FROM invage_portfolio.active_generations a JOIN invage_portfolio.generations g ON g.id = a.generation_id
+          WHERE a.user_id = $1`, [userId, input.fingerprint, input.displayName, input.snapshotsKey, version])).rows[0];
+        if (previous?.still_current && Date.parse(previous.calculated_at) > Date.parse(calculatedAt)) {
+          await client.query('DELETE FROM invage_portfolio.generations WHERE id = $1', [generation]);
+          return true;
+        }
         await client.query(`
           INSERT INTO invage_portfolio.active_generations (user_id, generation_id) VALUES ($1,$2)
           ON CONFLICT (user_id) DO UPDATE SET generation_id = excluded.generation_id`, [userId, generation]);
-        if (previous.rows[0]) {
-          await client.query('DELETE FROM invage_portfolio.generations WHERE id = $1', [previous.rows[0].generation_id]);
+        if (previous) {
+          await client.query('DELETE FROM invage_portfolio.generations WHERE id = $1', [previous.id]);
         }
         return true;
       });

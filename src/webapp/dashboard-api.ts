@@ -221,9 +221,13 @@ export function createDashboardApiRouter(): Router {
       res.status(400).json({ error: 'invalid_contract' }); return;
     }
     try {
-      const { generationId } = await repository.read(await targetUserId(req, user), []);
-      if (!generationId) throw new PortfolioProjectionUnavailable();
-      res.json(await repository.checkpoints(generationId, { channel, underlying, right, side, expiry, strike: Number(strike) }));
+      const id = await targetUserId(req, user);
+      const dates = await repository.consistentRead(async connection => {
+        const { generationId } = await repository.read(id, [], { connection });
+        if (!generationId) throw new PortfolioProjectionUnavailable();
+        return repository.checkpoints(generationId, { channel, underlying, right, side, expiry, strike: Number(strike) }, connection);
+      });
+      res.json(dates);
     } catch (error) {
       res.status(error instanceof PortfolioProjectionUnavailable ? 503 : 500).json({ error: 'checkpoints_unavailable' });
     }

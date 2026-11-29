@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { buildDashboardModel, buildLivePositions } from '../src/report/dashboard-model.js';
 import { buildPageProjections } from '../src/report/page-projections.js';
+import { materializeDashboardScope } from '../src/state/projection-read-model.js';
 import type { Holding } from '../src/market/types.js';
 const context: any = {};
 runInNewContext(readFileSync('webui/dashboard/net-risk-capital.js', 'utf8'), context);
@@ -27,7 +28,7 @@ it('nets the $95/$90 put spread settlement to $500 and keeps maximum loss at $30
   for (const channel of ['merged', 'ibkr']) {
     const scope = views[channel] as any;
     expect(scope.assignmentObligation).toBe(500);
-    expect(context.NetRiskCapital.calculate(scope.view).value).toBe(300);
+    expect(scope.netRiskCapital.value).toBe(300);
   }
 });
 it('keeps the recorded SPX cost basis distinct from its $12,500 settlement debit', () => {
@@ -85,7 +86,8 @@ it('renders a finite spread loss and never renders Unbounded on the dashboard ca
   const source = readFileSync('webui/dashboard/app.js', 'utf8');
   const card = source.slice(source.indexOf('function netRiskCapitalCard('), source.indexOf('function explanationScope('));
   const render = runInNewContext(`${card}\nnetRiskCapitalCard`, {
-    window: context, reportingCcyCode: () => 'USD', fmtPrettyMoney: (n: number) => `$${n}`,
+    savedDashboardScope: (view: unknown) => materializeDashboardScope({ view }, '2026-10-28'),
+    reportingCcyCode: () => 'USD', fmtPrettyMoney: (n: number) => `$${n}`,
     metricCardHtml: (label: string, value: string, note: string, help: string) => ({ label, value, note, help }),
   });
   const view = (positions: any[]) => ({ positions, reportingCurrency: 'USD' });
