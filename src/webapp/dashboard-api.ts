@@ -182,7 +182,7 @@ export function createDashboardApiRouter(): Router {
         return [brokerId, { brokerId, channels, ...(dashboard ? { dashboard: dashboardShell(dashboard) } : {}) }];
       })),
     } : { ...projection.positions, ...overrides, ...(summary ? {
-      optionTradeDetails: undefined, equityPrices: undefined, model: projection.positions.model ? { live: true } : null,
+      optionTradeDetails: undefined, equityPrices: undefined,
     } : {}) };
     const json = JSON.stringify(payload);
     if (scope && scopeWire) {
