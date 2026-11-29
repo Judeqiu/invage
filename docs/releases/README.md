@@ -4,6 +4,7 @@ Operator deploy runbooks (not marketing changelogs).
 
 | Version | Date | Utarus pin | Summary |
 |---------|------|------------|---------|
+| [v0.3.26](./v0.3.26.md) | 2026-11-29 | `v4.2.59` | Saved portfolio projections, Broker Settings metadata, and faster workspace startup |
 | [v0.3.25](./v0.3.25.md) | 2026-11-29 | `v4.2.58` | Broker setup and troubleshooting, Moomoo fund assets, and admin sign-in protection |
 | [v0.3.24](./v0.3.24.md) | 2026-11-27 | `v4.2.57` | Utarus upgrade and expanded options decision reports |
 | [v0.3.23](./v0.3.23.md) | 2026-11-22 | `v4.2.52` | On-demand and scheduled options decision reports in private Notes |
