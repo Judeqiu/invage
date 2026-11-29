@@ -30,6 +30,7 @@ import { mapFlexDocToStatement } from '../ibkr/flex-map.js';
 import { loadBrokerParserSpec } from './parser-store.js';
 import { runCsvTablesSpec } from './csv-tables.js';
 import { recordBrokerSyncRun } from './sync-history.js';
+import { publishBrokerRetryMetadata } from './connection-metadata.js';
 import { brokerSyncFacts, captureBrokerSyncSnapshot, publishBrokerSyncFailure,
   publishBrokerSyncSuccess } from './sync-notification.js';
 
@@ -526,7 +527,11 @@ export async function syncBrokerAccount(snapshot: InvestorSnapshot, id: string, 
   try { return await withBrokerSyncLease(snapshot.state.user.id,id,()=>syncBrokerAccountUnlocked(snapshot,id,transport,trigger,full)); }
   catch(error) {
     const conn=readBrokerAccountModel(snapshot.state).connections[id];
-    if(full && conn && error instanceof Error && error.message==='Sync already in progress.') queueFullBrokerSync(snapshot.state.user.id,id,brokerSyncBinding(conn));
+    if(full && conn && error instanceof Error && error.message==='Sync already in progress.') {
+      const binding = brokerSyncBinding(conn);
+      queueFullBrokerSync(snapshot.state.user.id, id, binding);
+      await publishBrokerRetryMetadata(snapshot.state.user.id, id, binding);
+    }
     throw error;
   }
 }
@@ -639,5 +644,6 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
   } finally {
     inflight.delete(key);
     finishBrokerSync(intent, complete);
+    await publishBrokerRetryMetadata(intent.userId, intent.connectionId, intent.binding);
   }
 }

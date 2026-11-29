@@ -109,6 +109,17 @@ export function createPortfolioRepository(pool: Pool) {
           FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(row, position)`, [userId, JSON.stringify(connections)]);
       });
     },
+    async updateBrokerRetryMetadata(userId: string, connectionId: string, binding: string,
+      retry: BrokerConnectionMetadata['connections'][number]['sync_retry']) {
+      await pool.query(`UPDATE invage_portfolio.broker_connection_metadata
+        SET metadata = jsonb_set(jsonb_set(metadata, '{sync_retry}', $4::jsonb), '{status}',
+          CASE WHEN metadata->>'status' IN ('error','retrying')
+            THEN to_jsonb(CASE WHEN $4::jsonb = 'null'::jsonb THEN 'error'::text ELSE 'retrying'::text END)
+            ELSE metadata->'status' END)
+        WHERE user_id=$1 AND connection_id=$2 AND metadata->>'enabled'='true'
+          AND jsonb_build_array(metadata->'broker_id', metadata->'account_id', channel, access_id)=$3::jsonb`,
+      [userId, connectionId, binding, JSON.stringify(retry)]);
+    },
     consistentRead<T>(operation: (client: PoolClient) => Promise<T>) {
       return withTransaction(pool, async client => {
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');

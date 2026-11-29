@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { createPortfolioRepository, migratePortfolioRepository } from '../src/state/projection-db.js';
 import type { InvestorState } from '../src/state/portfolio-state.js';
 import { prepareBrokerConnectionMetadata } from '../src/brokers/connection-metadata.js';
+import { brokerSyncBinding } from '../src/brokers/sync-retries.js';
 import { useTestDatabase } from './helpers/database.js';
 
 it('publishes connection metadata with the account write and keeps it independent of financial reads', async () => {
@@ -31,6 +32,11 @@ it('publishes connection metadata with the account write and keeps it independen
     expect(read).toEqual(prepared);
     expect(JSON.stringify(read)).not.toContain('test-secret');
     expect(read.connections[0]).not.toHaveProperty('metrics');
+    const binding = brokerSyncBinding({ broker_id: 'ibkr', account_id: 'verified-account', channel: 'broker-a', source_id: 'access' });
+    const retry = { attempts: 1, retry_at: '2026-01-02T00:00:00.000Z' };
+    await repository.updateBrokerRetryMetadata(userId, 'account', binding, retry);
+    expect((await repository.brokerConnectionMetadata(userId)).connections[0].sync_retry).toEqual(retry);
+    await repository.updateBrokerRetryMetadata(userId, 'account', binding, null);
     const disabled = prepareBrokerConnectionMetadata({ ...state, broker_connections: {} });
     await expect(repository.writeBrokerConnectionMetadata(userId, async client => {
       await runtime.users.updateInTransaction(client, state, 1);
