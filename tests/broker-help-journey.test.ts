@@ -48,13 +48,13 @@ const token = 'fixture-secret-not-for-chat';
 const statementDate = '20261127';
 const guidance = 'In Client Portal, edit the Activity Flex Query and include Currency and Ending Cash in Cash Report. Then run Preview in Brokers.';
 const documentation = 'https://www.ibkrguides.com/clientportal/performanceandstatements/activityflex.htm';
-const healthReply = 'The last saved sync succeeded with no recorded import warnings.';
-const warningReply = 'MooMoo reported an account fund total, but individual fund holdings were unavailable.';
+const healthReply = 'Velovest last updated your Interactive Brokers account successfully.';
+const warningReply = 'MooMoo shared the total value of your funds. Velovest couldn’t show each fund separately.';
 const importWarning = 'The broker returned a fund total without individual holdings.';
 const moomooDocumentation = getBrokerConnector('moomoo').helpHref!;
 const webullDocumentation = getBrokerConnector('webull').helpHref!;
 const setupReply = 'Apply for Webull OpenAPI access, create an app key, then save access and your matching region in Brokers.';
-const historyReply = 'The last sync saved the account snapshot. Trade history needs attention.';
+const historyReply = 'Interactive Brokers left out details Velovest needs to show older options trades.';
 const flexTradesGuide = 'https://www.ibkrguides.com/reportingreference/reportguide/tradesfq.htm';
 const ibkr = getBrokerConnector('ibkr');
 const flexPrompt = ibkr.helpPrompt!;
@@ -134,6 +134,8 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
   const requests: Array<{ model: string; stream: boolean }> = [];
   const documentationSearches: string[] = [];
   const documentationReads: string[] = [];
+  const screenshotPath = `/setup-preview-${randomUUID()}.png`;
+  let screenshotUrl: string;
   let brokerRequests = 0;
   vi.stubGlobal('fetch', (async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -160,7 +162,10 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
       const body = JSON.parse(String(init?.body));
       documentationReads.push(body.url);
       expect([documentation, moomooDocumentation, webullDocumentation, ibkr.helpHref, flexPrompt.documentation]).toContain(body.url);
-      return Response.json({ success: true, data: { markdown: 'Broker setup and source data documentation.',
+      const markdown = body.url === flexPrompt.documentation
+        ? `![Where to click in Interactive Brokers](${screenshotUrl})`
+        : 'Broker setup and source data documentation.';
+      return Response.json({ success: true, data: { markdown,
         metadata: { sourceURL: body.url } } });
     }
     if (url.hostname !== '127.0.0.1') throw new Error(`Unexpected fixture request to ${url.hostname}`);
@@ -199,11 +204,17 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
       const last = results.at(-1);
       const phase = results.length;
       const followUp = sent.length > 0 && !sent.at(-1)!.pageContext;
+      if (phase === 0) {
+        const instructions = payload.messages.find((message: { role: string }) =>
+          message.role === 'system' || message.role === 'developer')?.content;
+        expect(instructions).toContain('friendly teacher guiding a beginner');
+        expect(instructions).toContain("inspect the official page's images and captions");
+      }
       if (phase === 1) {
         evidence = JSON.parse(last.content);
         if (followUp) {
           expect(evidence?.flexHistory?.at).toBe('2026-11-27T09:30:00Z');
-          expect(evidence?.savedReview).toContain('Level of Detail, Trade ID, Date/Time');
+          expect(evidence?.savedReview).toContain('**Level of Detail**, **Trade ID**, and **Date/Time**');
         } else expect(evidence?.triageSkill).toEqual(loadSkill('broker-integration'));
       }
       const moomoo = evidence?.brokerId === 'moomoo';
@@ -213,6 +224,7 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
       const source = ibkrSetup ? evidence!.documentation! : webull ? webullDocumentation : moomoo ? moomooDocumentation : documentation;
       const setupPrompt = ibkrSetup === 'account' ? `\n\n\`\`\`\n${evidence?.setup?.prompt?.text}\n\`\`\`` : '';
       const reply = ibkrSetup ? ibkrSetupReplies[ibkrSetup] + setupPrompt : webull ? setupReply : moomoo ? warningReply : guidance;
+      const screenshot = ibkrSetup === 'account' && phase === 3 ? `\n\n${JSON.parse(last.content).data.markdown}` : '';
       searchSource = source;
       const steps = followUp ? [
         ['inspect_broker_help', {}],
@@ -221,7 +233,7 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
         ['inspect_broker_help', sent.at(-1)!.pageContext],
         ['web_search', { need_content: true, query: ibkrSetup ? `IBKR Flex setup ${ibkrSetup}` : webull ? 'Webull OpenAPI setup' : moomoo ? 'MooMoo Cloud OpenAPI accounts' : 'IBKR Activity Flex Query Cash Report Currency' }],
         ['firecrawl', { action: 'scrape', url: source }],
-        ['commit_reply', { markdown: `${reply}\n\n[Broker documentation](${source})` }],
+        ['commit_reply', { markdown: `${reply}${screenshot}\n\n[Broker documentation](${source})` }],
       ];
       const next = steps[phase];
       if (next) {
@@ -243,12 +255,14 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
   });
   const app = express();
   app.use('/api/chat/messages', express.json(), (req, _res, next) => { sent.push(req.body); next(); });
+  app.get(screenshotPath, (_req, res) => res.sendFile(new URL('../webui/favicon-48.png', import.meta.url).pathname));
   app.use(buildInvageApp(framework));
   const server = createServer(app).listen(0, '127.0.0.1');
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
   try {
     await once(server, 'listening');
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    screenshotUrl = url + screenshotPath;
     const readFullState = vi.spyOn(runtime.users, 'readById');
     try {
       const response = await nativeFetch(url + '/api/domain/invage/broker-help', {
@@ -307,12 +321,10 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
           expect(await chat.$eval(`main a[href="${source}"]`, link => link.textContent)).toBe('Broker documentation');
         }
         if (history) {
-          expect(await chat.$eval(`main a[href="${flexTradesGuide}"]`, link => link.textContent)).toBe('IBKR Flex Trades fields');
+          expect(await chat.$eval(`main a[href="${flexTradesGuide}"]`, link => link.textContent)).toBe('Interactive Brokers guide');
           const text = await chat.$eval('main', node => node.textContent);
-          expect(text).toContain('no saved option fills');
-          expect(text).toContain('Level of Detail, Trade ID, Date/Time');
+          expect(text).toContain('Level of Detail, Trade ID, and Date/Time');
           expect(text).toContain('Full sync');
-          expect(text).not.toContain(healthReply);
         }
         expect(new URL(page.url()).pathname).toBe('/settings/brokers');
         const conversationId = new URL(chat.url()).searchParams.get('c')!;
@@ -362,7 +374,8 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
           const composer = '[data-tour="chat-composer"] textarea';
           await chat.locator(composer).fill('I ran Full sync again. Why are the premium cards blank?');
           await (await chat.waitForSelector(composer))!.press('Enter');
-          await chat.waitForFunction(() => document.querySelector('main')?.textContent?.includes('9:30 am UTC'), { timeout: 18000 });
+          await chat.waitForFunction(reply => document.querySelector('main')?.textContent?.split(reply).length === 3,
+            { timeout: 18000 }, historyReply);
           const updated = await getConversation(owner, conversationId);
           const followUp = updated.messages.filter(message => message.role === 'assistant').at(-1);
           expect(followUp?.tools?.map(tool => tool.name)).toEqual(['inspect_broker_help', 'commit_reply']);
@@ -411,7 +424,12 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
         expect(JSON.stringify(facts)).not.toContain(token);
         expect(JSON.stringify(facts)).not.toContain(account);
         expect(JSON.stringify(facts)).not.toContain(setupQueryId);
-        if (stage === 'account') expect(await chat.$eval('main pre code', node => node.textContent?.trim())).toBe(flexPrompt.text);
+        if (stage === 'account') {
+          expect(await chat.$eval('main pre code', node => node.textContent?.trim())).toBe(flexPrompt.text);
+          const screenshot = `main img[src="${screenshotUrl}"]`;
+          await chat.waitForFunction(selector => (document.querySelector<HTMLImageElement>(selector)?.naturalWidth ?? 0) > 0, {}, screenshot);
+          expect(await chat.$eval(screenshot, node => node.getAttribute('alt'))).toBe('Where to click in Interactive Brokers');
+        }
         await chat.close();
       };
       await openSetupHelp('access');
@@ -447,6 +465,9 @@ it('opens broker triage for setup, snapshot failures and retained history, and r
       ibkr.helpHref, flexPrompt.documentation, ibkr.helpHref, ibkr.helpHref, documentation]);
     expect(requests.filter(request => request.stream).every(request => request.model === 'deepseek-v4-flash')).toBe(true);
     expect(fixtureFailures).toEqual([]);
+  } catch (error) {
+    if (fixtureFailures.length) throw new AggregateError(fixtureFailures, 'Broker help model fixture failed', { cause: error });
+    throw error;
   } finally {
     await browser?.close();
     server.closeAllConnections();
