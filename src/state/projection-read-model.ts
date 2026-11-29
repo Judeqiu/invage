@@ -5,16 +5,24 @@ import type { DashboardPayload } from '../webapp/dashboard-data.js';
 import { dashboardHistoryStatus } from '../webapp/dashboard-trade-history.js';
 
 const codec = createContext({});
-new Script(readFileSync(new URL('../../webui/portfolio-wire.js', import.meta.url), 'utf8')).runInContext(codec);
+for (const file of ['portfolio-wire.js', 'dashboard/net-risk-capital.js']) {
+  new Script(readFileSync(new URL('../../webui/' + file, import.meta.url), 'utf8'), { filename: file }).runInContext(codec);
+}
 export const encodePortfolio = (value: unknown): string => JSON.stringify(codec.PortfolioWire.encode(value));
+
+export function dashboardScopeWithRisk(value: unknown) {
+  const scope = value as Record<string, unknown>;
+  if (scope.netRiskCapital !== undefined) return scope;
+  return { ...scope, netRiskCapital: codec.NetRiskCapital.calculate(scope.view) };
+}
 
 export function encodeWheelScope(value: unknown): string {
   const { view, premium, realized, stalePuts, assignmentObligation, risk, monthly, openBook, dailyChanges,
-    workbookRiskCapital } = value as Record<string, unknown>;
+    workbookRiskCapital, netRiskCapital } = value as Record<string, unknown>;
   // The Wheel Desk consumes monthly premiums and wheel risk, while the classic
   // dashboard also renders contribution detail and its own risk calculation.
   return encodePortfolio({
-    view, premium, realized, stalePuts, assignmentObligation, openBook, dailyChanges, workbookRiskCapital,
+    view, premium, realized, stalePuts, assignmentObligation, openBook, dailyChanges, workbookRiskCapital, netRiskCapital,
     risk: { wheel: (risk as { wheel?: unknown } | undefined)?.wheel },
     monthly: { byMonth: (monthly as { byMonth?: unknown } | undefined)?.byMonth },
   });

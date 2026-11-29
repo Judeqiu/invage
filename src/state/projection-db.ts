@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { InvestorSnapshot } from './investor-store.js';
 import type { InvestorState } from './portfolio-state.js';
 import { portfolioSnapshotsKey, PROJECTION_VERSION, type PortfolioProjection } from './projection-store.js';
-import { currentPositions, encodePortfolio, encodeWheelScope, liveDashboard, optionHistoryRows, projectionScoping } from './projection-read-model.js';
+import { currentPositions, dashboardScopeWithRisk, encodePortfolio, encodeWheelScope, liveDashboard, optionHistoryRows, projectionScoping } from './projection-read-model.js';
 import type { OptionEpisode } from '../brokers/option-history.js';
 import type { OptionExecution } from '../brokers/option-executions.js';
 import type { TradeJournalRow } from '../webapp/trades-v2-data.js';
@@ -246,10 +246,11 @@ export function createPortfolioRepository(pool: Pool) {
         ]) {
           for (const [date, channels] of Object.entries(valuations ?? {})) {
             for (const [channel, value] of Object.entries(channels)) {
+              const page = dashboardScopeWithRisk(value);
               await client.query(`
                 INSERT INTO invage_portfolio.dashboard_scopes
                   (generation_id, broker_group, valuation_key, account_channel, value, wire, wheel_wire) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-              [generation, broker, date, channel, JSON.stringify(value), encodePortfolio(value), encodeWheelScope(value)]);
+              [generation, broker, date, channel, JSON.stringify(value), encodePortfolio(page), encodeWheelScope(page)]);
             }
           }
         }

@@ -1394,15 +1394,15 @@ function renderOverview(view) {
     navCard.append(details);
   }
   if (debitNote) el.kpiRow?.children[3]?.querySelector('.metric-sub')?.classList.add('cash-debit-note');
-  renderExpiryRisk(view, asOf);
+  renderExpiryRisk(view, asOf, false);
   if(payload.demoCompletion)document.querySelectorAll('.risk-method p').forEach(p=>{p.textContent=payload.demoCompletion.methods.join(' ');});
   renderChannelPills(view);
   installCardExplainButtons();
 }
 
 function netRiskCapitalCard(view) {
-  const workbook = savedDashboardScope(view).workbookRiskCapital;
-  const risk = workbook || window.NetRiskCapital.calculate(view);
+  const { netRiskCapital, workbookRiskCapital: workbook } = savedDashboardScope(view);
+  const risk = workbook || netRiskCapital || { value: null, reason: 'Saved net risk capital is unavailable.' };
   return metricCardHtml('Net risk capital', risk.value == null ? '—' : fmtPrettyMoney(risk.value, reportingCcyCode(view), 0),
     risk.value == null || workbook ? risk.reason : 'Estimated maximum loss across open options strategies', risk.reason);
 }
@@ -1421,7 +1421,8 @@ function installSectionExplanations() {
     button.type = 'button'; button.className = 'section-explain'; button.dataset.cardExplain = '';
     button.dataset.sectionTitle = heading.textContent.trim(); button.textContent = 'Explain';
     button.setAttribute('aria-label', 'Explain ' + button.dataset.sectionTitle);
-    heading.append(button); prepareCardExplanation(button);
+    heading.append(button);
+    if (activeOptionDiscussionKey?.startsWith('explain:') || pendingDiscussions.size) prepareCardExplanation(button);
   }
 }
 
@@ -1538,7 +1539,7 @@ function installCardExplainButtons() {
     const heading = card.querySelector('.label-eyebrow, h3');
     if (!heading) return;
     const existing = card.querySelector('[data-card-explain]');
-    if (existing) { prepareCardExplanation(existing); return; }
+    if (existing) return;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'card-explain';
@@ -1547,7 +1548,7 @@ function installCardExplainButtons() {
     button.setAttribute('aria-label', `Explain ${card.classList.contains('risk-card') ? 'Expiry & assignment' : heading.textContent.trim()}`);
     button.setAttribute('aria-expanded', 'false');
     card.appendChild(button);
-    prepareCardExplanation(button);
+    if (activeOptionDiscussionKey?.startsWith('explain:') || pendingDiscussions.size) prepareCardExplanation(button);
   });
   if (isWheelDesk) installSectionExplanations();
   syncDiscussionButtons();
@@ -1765,7 +1766,7 @@ function wheelRiskTable(rows, radar, view, asOf) {
   </div>`;
 }
 
-function renderExpiryRisk(view, asOf) {
+function renderExpiryRisk(view, asOf, installExplanations = true) {
   if (!el.expiryRow) return;
   const hasOptions = (view.optionCount || 0) > 0;
   if (el.expiryBlock) el.expiryBlock.classList.toggle('hidden', !hasOptions);
@@ -1878,8 +1879,7 @@ function renderExpiryRisk(view, asOf) {
   }
   renderPremiumEngine(view);
   renderOpenOptions(view);
-  installCardExplainButtons();
-  highlightOptionDiscussion();
+  if (installExplanations) installCardExplainButtons();
 }
 
 el.expiryTable?.addEventListener('click', (event) => {

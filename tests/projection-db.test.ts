@@ -45,7 +45,9 @@ it('reads one authorized generation, preserves saved values and filters history 
     await expect(repository.publish(projection, input)).resolves.toBe(true);
     const scope = { broker: '', date: 'live', channel: 'merged' };
     const read = await repository.read(owner, [], { scope });
-    expect(codec.PortfolioWire.decode(JSON.parse(read.scopeWire!))).toEqual(savedView);
+    expect(codec.PortfolioWire.decode(JSON.parse(read.scopeWire!))).toMatchObject({
+      ...savedView, netRiskCapital: { value: 0 },
+    });
     expect(read.projection?.calculatedAt).toBe(projection.calculatedAt);
     const scopes = await repository.consistentRead(async connection => {
       let json = '';
