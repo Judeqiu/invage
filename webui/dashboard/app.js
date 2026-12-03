@@ -1402,7 +1402,7 @@ function renderOverview(view) {
 }
 
 function netRiskCapitalCard(view) {
-  const { netRiskCapital, workbookRiskCapital: workbook } = savedDashboardScope(view);
+  const { netRiskCapital, workbookRiskCapital: workbook } = view ? savedDashboardScope(view) : {};
   const risk = workbook || netRiskCapital || { value: null, reason: 'Saved net risk capital is unavailable.' };
   return metricCardHtml('Net risk capital', risk.value == null ? '—' : fmtPrettyMoney(risk.value, reportingCcyCode(view), 0),
     risk.value == null || workbook ? risk.reason : 'Estimated maximum loss across open options strategies', risk.reason);
@@ -1477,8 +1477,8 @@ function renderV2Overview() {
     };
     earnings = `<div class="metric-card v2-premium-card">${period('Earned premium · Daily', premiumData?.dailyFrom)}${period('Earned premium · MTD', date?.slice(0, 7) + '-01')}${stat(el.realizedPnlCard, 'Earned premium · Total')}</div>`;
   }
-  const fundSummary = fundAssetsSummary(payload, view, view.channelView, view.isLive);
-  const funds = payload.demoCompletion ? metricCardHtml('Fund assets · Demo', fmtPrettyMoney(view.positions.filter(p => p.instrument === 'fund').reduce((sum,p) => sum+p.value,0), reportingCcyCode(view), 2), 'Generated reserve assets included in NAV; not broker-reported funds.')
+  const fundSummary = fundAssetsSummary(payload, view, view?.channelView, view?.isLive);
+  const funds = view && payload.demoCompletion ? metricCardHtml('Fund assets · Demo', fmtPrettyMoney(view.positions.filter(p => p.instrument === 'fund').reduce((sum,p) => sum+p.value,0), reportingCcyCode(view), 2), 'Generated reserve assets included in NAV; not broker-reported funds.')
     : metricCardHtml('Fund assets', fundSummary.amount == null ? '—' : money(fundSummary.amount, fundSummary.currency),
     fundAssetsNote(fundSummary),
     'Fund value for the selected accounts, in the dashboard reporting currency using the saved exchange rates. Uses the broker fund total when available, otherwise the value of recorded fund holdings. Each account is counted once. Cash, shares and options are excluded. Unavailable fund values are not zero and are excluded from the available total. This card does not add anything to NAV.');

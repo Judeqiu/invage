@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import express from 'express';
-import puppeteer, { type Page } from 'puppeteer-core';
+import puppeteer, { type Page, type Viewport } from 'puppeteer-core';
 import { buildWebUiManifest } from 'utarus';
 import { expect, it, vi } from 'vitest';
+import { buildDashboardModel, buildLivePositions } from '../src/report/dashboard-model.js';
+import { dashboardConfig } from '../src/webapp/dashboard-config.js';
+import type { DashboardPayload } from '../src/webapp/dashboard-data.js';
 import { createInvageChromeCatalogs, createInvageWebUi } from '../src/webapp/invage-webui.js';
 import { tradingShellFirstPaint } from '../src/webapp/trading-shell.js';
+import { withPageProjections } from './helpers/portfolio-projection.js';
 
 const composer = '[data-tour="chat-composer"] textarea';
 const chatTab = '[data-tour="shell-nav-item-chat"]';
@@ -25,9 +30,26 @@ async function waitForChat(page: Page) {
   expect(await page.$('iframe.domain-page-frame')).toBeNull();
 }
 
-it('opens AI Chat on the first tap after a direct entry and preserves the browser history', async () => {
+async function withTradingShell(
+  run: (fixture: {
+    origin: string;
+    newPage: (viewport: Viewport) => Promise<Page>;
+    fixtures: Map<string, unknown>;
+    conversationId: string;
+    existingReply: string;
+  }) => Promise<void>,
+  useWheelDesk = false,
+) {
   vi.stubEnv('INVAGE_PRODUCT_PROFILE', 'consultant');
   vi.stubEnv('UTARUS_AGENT_NAME', 'Velovest');
+  const configDir = join(process.env.UTARUS_DATA_ROOT!, 'config', 'agent-config');
+  const configPath = join(configDir, dashboardConfig.id + '.json');
+  if (useWheelDesk) {
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(configPath, JSON.stringify({
+      dashboard_version: 'v2', positions_version: 'v2', trades_version: 'v2', insights_version: 'v2',
+    }));
+  }
   const manifest = buildWebUiManifest({ webUi: createInvageWebUi() } as Parameters<typeof buildWebUiManifest>[0]);
   const catalog = JSON.parse(readFileSync('node_modules/utarus/src/l10n/en.json', 'utf8'));
   const userId = randomUUID();
@@ -76,20 +98,36 @@ it('opens AI Chat on the first tap after a direct entry and preserves the browse
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     browser = await puppeteer.launch({ executablePath: process.env.CHROME_BINARY || '/usr/bin/chromium',
       headless: true, pipe: true, args: ['--no-sandbox', '--ozone-platform=headless'] });
+    const newPage = async (viewport: Viewport) => {
+      const context = await browser!.createBrowserContext();
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      await page.setViewport(viewport);
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        return url.origin === origin || url.protocol === 'data:' ? request.continue() : request.abort();
+      });
+      return page;
+    };
+    await run({ origin, newPage, fixtures, conversationId, existingReply });
+  } finally {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (useWheelDesk) rmSync(configPath, { force: true });
+    vi.unstubAllEnvs();
+  }
+}
+
+it('opens AI Chat on the first tap after a direct entry and preserves the browser history', async () => {
+  await withTradingShell(async ({ origin, newPage, conversationId, existingReply }) => {
     for (const viewport of [
       { width: 390, height: 844, isMobile: true, hasTouch: true },
       { width: 1440, height: 900, isMobile: false, hasTouch: false },
     ]) {
-      const context = await browser.createBrowserContext();
+      const page = await newPage(viewport);
       try {
-        const page = await context.newPage();
-        page.setDefaultTimeout(8000);
-        await page.setViewport(viewport);
-        await page.setRequestInterception(true);
-        page.on('request', request => {
-          const url = new URL(request.url());
-          return url.origin === origin || url.protocol === 'data:' ? request.continue() : request.abort();
-        });
         const openChat = async () => {
           const button = (await page.waitForSelector(chatTab, { visible: true }))!;
           await button.scrollIntoView();
@@ -129,13 +167,85 @@ it('opens AI Chat on the first tap after a direct entry and preserves the browse
         await waitForDashboard(page);
         await openChat();
       } finally {
-        await context.close();
+        await page.browserContext().close();
       }
     }
-  } finally {
-    await browser?.close();
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    vi.unstubAllEnvs();
-  }
+  });
 }, 45_000);
+
+it('opens the tapped More destination on mobile and dismisses More when returning to the dashboard', async () => {
+  await withTradingShell(async ({ origin, newPage, fixtures }) => {
+    const more = '.trading-more > summary';
+    const openMenu = '.trading-more[open]';
+    const notifications = '[data-tour="shell-nav-item-notifications"]';
+    const feedback = '[data-feedback-mobile-fallback] button';
+    const feedbackDialog = 'aside[role="dialog"]';
+    fixtures.set('/api/domain/invage/dashboard', withPageProjections({
+      empty: false, slug: 'navigation', displayName: 'Navigation test',
+      productProfile: 'consultant', productName: 'Velovest', generatedAt: new Date().toISOString(),
+      benchmark: null, model: buildDashboardModel(buildLivePositions({
+        AAPL: { units: 10, avg_price: 100, currency: 'USD', channel: 'ibkr' },
+      }, { AAPL: 120 }), []),
+    } satisfies DashboardPayload));
+    fixtures.set('/api/domain/invage/option-history', { episodes: [], connections: [], gaps: [], next_offset: null });
+    for (const width of [320, 390, 430]) {
+      const page = await newPage({ width, height: 844, isMobile: true, hasTouch: true });
+      try {
+        await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+        await waitForDashboard(page);
+        await page.tap(more);
+        await page.waitForSelector(notifications, { visible: true });
+        const menuItem = (await (await page.$(notifications))?.boundingBox())!;
+        const feedbackButton = (await (await page.$(feedback))?.boundingBox())!;
+        const overlap = {
+          left: Math.max(menuItem.x, feedbackButton.x),
+          right: Math.min(menuItem.x + menuItem.width, feedbackButton.x + feedbackButton.width),
+          top: Math.max(menuItem.y, feedbackButton.y),
+          bottom: Math.min(menuItem.y + menuItem.height, feedbackButton.y + feedbackButton.height),
+        };
+        expect(overlap.right).toBeGreaterThan(overlap.left);
+        expect(overlap.bottom).toBeGreaterThan(overlap.top);
+        await page.touchscreen.tap((overlap.left + overlap.right) / 2, (overlap.top + overlap.bottom) / 2);
+        expect(await page.$(feedbackDialog)).toBeNull();
+        expect(new URL(page.url()).pathname).toBe('/notifications');
+        expect(await page.$(openMenu)).toBeNull();
+
+        await page.tap('[data-tour="shell-nav-item-dashboard"]');
+        await waitForDashboard(page);
+        await page.tap(more);
+        await page.waitForSelector(openMenu);
+        const panel = (await (await page.$('.trading-more-panel'))?.boundingBox())!;
+        const frame = (await (await page.$('iframe.domain-page-frame'))?.boundingBox())!;
+        await page.touchscreen.tap(frame.x + frame.width / 2, (panel.y + panel.height + frame.y + frame.height) / 2);
+        expect(await page.$(openMenu)).toBeNull();
+        expect(new URL(page.url()).pathname).toBe('/dashboard');
+
+        await page.tap(more);
+        await page.waitForSelector(openMenu);
+        await page.keyboard.press('Escape');
+        expect(await page.$(openMenu)).toBeNull();
+        await page.tap(feedback);
+        await page.waitForSelector(feedbackDialog, { visible: true });
+      } finally {
+        await page.browserContext().close();
+      }
+    }
+  }, true);
+}, 45_000);
+
+it('loads the mobile Wheel Desk for an account with no holdings', async () => {
+  await withTradingShell(async ({ origin, newPage, fixtures }) => {
+    fixtures.set('/api/domain/invage/dashboard', {
+      empty: true, slug: 'navigation', displayName: 'Navigation test',
+      productProfile: 'consultant', productName: 'Velovest', generatedAt: new Date().toISOString(),
+      benchmark: null, model: null,
+    } satisfies DashboardPayload);
+    const page = await newPage({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+    const dashboard = await (await page.waitForSelector('iframe.domain-page-frame'))!.contentFrame();
+    await dashboard!.waitForSelector('#dashboard:not(.hidden)');
+    await waitForDashboard(page);
+    expect(await dashboard!.$('#error:not(.hidden)')).toBeNull();
+    expect(await dashboard!.$eval('#v2Summary', el => el.textContent)).toContain('Cash available');
+  }, true);
+}, 20_000);
