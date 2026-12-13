@@ -55,19 +55,31 @@ export function applyStockCosts(positions: LivePosition[], portfolio: Record<str
   for (const position of positions) {
     const { channel, brokerValues, units, currency } = position;
     if (position.instrument !== 'equity' || units <= 0 || !brokerValues || currency !== brokerValues.currency) continue;
-    const nativeId = portfolio[position.ticker].broker_ref?.native_id;
-    const rows = nativeId && stocks.get(channel)?.get(nativeId);
-    if (!rows || brokerValues.source !== 'ibkr.OpenPosition') continue;
-    const average = purchaseAverage(rows.filter(row => row.currency === currency), units, brokerValues.as_of);
-    if (average === undefined) continue;
-    position.stockCostSource = 'ibkr.stockExecutions';
-    position.avgCost = average;
-    position.cost = average * units;
-    if (position.pricingMode === 'cost') {
-      position.price = average;
-      position.value = position.cost;
+    if (accounts.get(channel)?.broker_id === 'moomoo' && brokerValues.source === 'moomoo.positions') {
+      // The Cloud cost_price may be diluted by realized cash. Use the exact
+      // pair from this snapshot, never a fresh quote or the separate pl_val.
+      const { market_value, unrealized_pl } = brokerValues;
+      if (market_value === undefined || unrealized_pl === undefined) continue;
+      position.stockCostSource = 'moomoo.unrealized';
+      position.cost = market_value - unrealized_pl;
+      position.avgCost = position.cost / units;
+      position.value = market_value;
+      position.pl = unrealized_pl;
+    } else {
+      const nativeId = portfolio[position.ticker].broker_ref?.native_id;
+      const rows = nativeId && stocks.get(channel)?.get(nativeId);
+      if (!rows || brokerValues.source !== 'ibkr.OpenPosition') continue;
+      const average = purchaseAverage(rows.filter(row => row.currency === currency), units, brokerValues.as_of);
+      if (average === undefined) continue;
+      position.stockCostSource = 'ibkr.stockExecutions';
+      position.avgCost = average;
+      position.cost = average * units;
+      if (position.pricingMode === 'cost') {
+        position.price = average;
+        position.value = position.cost;
+      }
+      position.pl = position.value - position.cost;
     }
-    position.pl = position.value - position.cost;
     position.plPct = position.cost === 0 ? 0 : position.pl / Math.abs(position.cost) * 100;
   }
 }
