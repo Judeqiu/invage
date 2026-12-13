@@ -58,6 +58,11 @@ it('reads one authorized generation, preserves saved values and filters history 
     expect(scopes['2026-01-01'].merged.view.totalValue).toBe(500);
     expect(read.snapshot.state.portfolio).toBeUndefined();
     expect((await repository.read(other, [], { scope })).projection).toBeNull();
+    // Old reports must regenerate, but keep their quote evidence and daily history inputs.
+    await pool.query('UPDATE invage_portfolio.generations SET version = 8 WHERE id = $1', [read.generationId]);
+    expect((await repository.read(owner, ['positions'])).projection).toBeNull();
+    expect((await repository.prior(owner, 'dashboard'))?.generatedAt).toBe(projection.dashboard.generatedAt);
+    await pool.query('UPDATE invage_portfolio.generations SET version = $1 WHERE id = $2', [PROJECTION_VERSION, read.generationId]);
     const filters = { channels: ['custody-b'], right: 'call', status: 'historical', from: '', to: '',
       asOf: '', q: 'AAPL', offset: 0, limit: 1 };
     expect(await repository.history(read.generationId!, 'episode', filters)).toEqual({

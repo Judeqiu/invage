@@ -41,7 +41,7 @@ export function calculationEvidence(snapshot: InvestorSnapshot, saved: SavedValu
     const replay = buildLivePositions(portfolio, saved.dashboard.equityPrices ?? {}, undefined,
       (whole.cashBalances ?? []).filter(owns), whole.deposits.filter(owns), saved.calculatedAt.slice(0, 10),
       whole.reportingCurrency ? { reportingCurrency: whole.reportingCurrency, fxRates: whole.fxRates ?? {} } : undefined,
-      { resilient: true, allowEmpty: true });
+      { resilient: true, allowEmpty: true, stockCostSources: snapshot.state });
     const replayItemized = replay.totalValue;
     applyBrokerNav(replay, saved.dashboard.connectionMetrics ?? {});
     return { ...identity, replay_itemized_total_value: replayItemized, saved_total_value: live.totalValue, replay_total_value: replay.totalValue,
@@ -51,7 +51,7 @@ export function calculationEvidence(snapshot: InvestorSnapshot, saved: SavedValu
     cash_amount: live.cashAmount, deposits_amount: live.depositsAmount, position_count: live.positionCount, source_position_count: Object.keys(holdings).length,
     nav_sources: live.navSources, itemized_total_value: live.itemizedTotalValue,
     total_cost: live.totalCost, total_pl: live.totalPL, nav_complete: live.navComplete, omitted_keys: Object.keys(holdings).filter(key => !included.has(key)),
-    formula: 'Itemized NAV = signed position market values + cash converted once + fixed-deposit principal. Unrealized P/L uses matching broker unrealized_pl when reported, otherwise market value minus recorded cost; broker position_pl and pl_ratio can include different diluted-cost treatment and are kept separate. Broker-reported account NAV takes precedence when available; do not add components to it.',
+    formula: 'Itemized NAV = signed position market values + cash converted once + fixed-deposit principal. Reconciled IBKR long stock uses moving average share purchase prices before fees, excluding option cash, and market value minus that cost. Other unrealized P/L uses matching broker unrealized_pl when reported, otherwise market value minus recorded cost; broker position_pl and pl_ratio can include different diluted-cost treatment and are kept separate. Broker-reported account NAV takes precedence when available; do not add components to it.',
     fee_treatment: 'No extra NAV fee subtraction: retained broker cash and position cost carry their reported treatment. Execution fees and opening/roll cash are separate datasets, not extra NAV assets.',
     fund_treatment: 'Aggregate broker funds are excluded from itemized positions, included in broker total only as reported. Do not add them to broker NAV.',
     issues: live.issues };

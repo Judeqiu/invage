@@ -4,7 +4,7 @@ import { createDatabasePool, readDatabaseConfig, withTransaction } from 'utarus/
 import type { Pool, PoolClient } from 'pg';
 import type { InvestorSnapshot } from './investor-store.js';
 import type { InvestorState } from './portfolio-state.js';
-import { portfolioSnapshotsKey, PROJECTION_VERSION, type PortfolioProjection } from './projection-store.js';
+import { portfolioSnapshotsKey, PRIOR_EVIDENCE_VERSIONS, PROJECTION_VERSION, type PortfolioProjection } from './projection-store.js';
 import { currentPositions, materializeDashboardScope, encodePortfolio, encodeWheelScope, liveDashboard, optionHistoryRows, projectionScoping } from './projection-read-model.js';
 import type { OptionEpisode } from '../brokers/option-history.js';
 import type { OptionExecution } from '../brokers/option-executions.js';
@@ -149,12 +149,12 @@ export function createPortfolioRepository(pool: Pool) {
         : null;
       return { snapshot: snapshot(row), projection, generationId: row.generation_id, scopeWire: row.scope_wire };
     },
-    async prior<K extends keyof SavedParts>(userId: string, kind: K): Promise<SavedParts[K] | null> {
+    async prior<K extends 'dashboard' | 'dailyAggregateHistory'>(userId: string, kind: K): Promise<SavedParts[K] | null> {
       const result = await pool.query<{ value: SavedParts[K] }>(`
         SELECT p.value FROM invage_portfolio.parts p
         JOIN invage_portfolio.active_generations a USING (generation_id)
         JOIN invage_portfolio.generations g ON g.id = a.generation_id
-        WHERE a.user_id = $1 AND p.kind = $2 AND g.version = $3`, [userId, kind, PROJECTION_VERSION]);
+        WHERE a.user_id = $1 AND p.kind = $2 AND g.version = ANY($3::integer[])`, [userId, kind, PRIOR_EVIDENCE_VERSIONS]);
       return result.rows[0]?.value ?? null;
     },
     async transactionJournalJson(userId: string) {

@@ -1,3 +1,4 @@
+import { applyStockCosts, type StockCostSources } from './stock-cost.js';
 import type { FundSpec, Holding, InstrumentKind, OptionSpec } from '../market/types.js';
 import type { OptionLiveMark } from '../market/fetch-option-marks.js';
 import {
@@ -39,6 +40,7 @@ export function resolveDashboardChannel(raw: string | null | undefined): string 
 }
 
 export interface LivePosition {
+  stockCostSource?: 'ibkr.stockExecutions';
   demoProbability?: import('../demo/completion.js').DemoProbability;
   brokerValues?: import('../market/types.js').BrokerPositionValues;
   ticker: string;
@@ -720,6 +722,7 @@ export function filterLiveByChannel(
 }
 
 export interface BuildLivePositionsOptions {
+  stockCostSources?: StockCostSources;
   /** Permit a complete zero-position valuation, including cash-only snapshots. */
   allowEmpty?: boolean;
   /**
@@ -812,6 +815,8 @@ export function buildLivePositions(
     if (currency) position.currency = currency.trim().toUpperCase();
     return position;
   });
+
+  if (opts?.stockCostSources) applyStockCosts(nativePositions, portfolio, opts.stockCostSources);
 
   const moneyCurrencies = [
     ...new Set([

@@ -46,7 +46,7 @@ export async function capturePortfolioSnapshot(state: InvestorState, date = new 
   };
   const live = buildLivePositions(valued, equityPrices, optionMarks,
     cashes.map((c) => ({ amount: c.amount, currency: c.currency, channel: c.channel })),
-    deposits, undefined, fx, { reportingCurrency: rep, allowEmpty: true });
+    deposits, undefined, fx, { reportingCurrency: rep, allowEmpty: true, stockCostSources: state });
   applyBrokerNav(live, Object.fromEntries(Object.values(readBrokerAccountModel(state).connections).filter(c => c.metrics).map(c => [c.channel, c.metrics!])));
   if (live.navComplete === false) throw new Error('Snapshot NAV incomplete: provide all holding currencies.');
   const positions: SnapshotPosition[] = live.positions.map((e) => ({

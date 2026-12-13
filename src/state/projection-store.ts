@@ -12,7 +12,9 @@ import type { tradesOpenBook, tradesHistory } from '../webapp/trades-v2-data.js'
 import type { optionHistoryForState } from '../webapp/option-history-data.js';
 import type { optionRelationshipsForState } from '../webapp/option-relationships-data.js';
 
-export const PROJECTION_VERSION = 8;
+export const PROJECTION_VERSION = 9;
+// Previous calculations are stale, but quote evidence and daily checkpoints are compatible.
+export const PRIOR_EVIDENCE_VERSIONS: readonly number[] = [8, PROJECTION_VERSION];
 // Rebuild saved calculations when their rules change, retaining daily history.
 const CALCULATION_VERSION = 10;
 export interface PortfolioProjection {
@@ -79,14 +81,14 @@ function readProjectionFile(userId: string): PortfolioProjection {
 export function readDailyAggregateHistory(userId: string) {
   try {
     const entry = readProjectionFile(userId);
-    return entry.userId === userId && entry.version === PROJECTION_VERSION ? structuredClone(entry.dailyAggregateHistory ?? {}) : {};
+    return entry.userId === userId && PRIOR_EVIDENCE_VERSIONS.includes(entry.version) ? structuredClone(entry.dailyAggregateHistory ?? {}) : {};
   } catch { return {}; }
 }
 /** Prior quote evidence only; this unchecked generation must never serve page data. */
 export function readPriorQuoteDashboard(userId: string): DashboardPayload | undefined {
   try {
     const entry = readProjectionFile(userId);
-    return entry.userId === userId && entry.version === PROJECTION_VERSION ? entry.dashboard : undefined;
+    return entry.userId === userId && PRIOR_EVIDENCE_VERSIONS.includes(entry.version) ? entry.dashboard : undefined;
   } catch { return undefined; }
 }
 /** Durable private read model: no TTL, eviction, market calls or calculation on reads. */

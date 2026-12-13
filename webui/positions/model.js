@@ -44,7 +44,7 @@
       const cost = sum(lines.map(p => comparable(p) ? p.cost : null));
       const value = sum(lines.map(p => valued(p) ? p.value : null));
       const pnl = sum(lines.map(p => valued(p) && finite(p.pl) ? p.pl : null));
-      const pricedValue = sum(lines.map(p => { const price = convert(p.price,p.currency); return price == null ? null : price*p.units; }));
+      const pricedValue = sum(lines.map(p => { const price = valued(p) ? convert(p.price, p.currency) : null; return price == null ? null : price*p.units; }));
       const calls = (shortGroups.get(ticker) || []).filter(p => p.option.right === 'call');
       // Coverage is local to a broker channel (the bound custody account), then summed.
       // A call at one broker cannot consume shares held at another broker.
