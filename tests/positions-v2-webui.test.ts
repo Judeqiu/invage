@@ -117,9 +117,12 @@ it.skipIf(!existsSync(executablePath))('filters positions and broker fund totals
     mode = 'fail'; await page.reload(); await page.waitForSelector('#positionsError:not([hidden])');
     expect(await page.$eval('#positionsStatus', node => node.textContent)).toContain('could not be loaded');
     expect(await page.$eval('#stocksTable', node => node.textContent)).toContain('unavailable');
+    dashboard.model.live.positions[0].pricingMode = 'cost';
     mode = 'fresh'; await page.click('#positionsRetry');
     await page.waitForFunction(() => document.getElementById('positionsStatus')?.textContent?.startsWith('Portfolio valued'));
     expect(await page.$eval('#positionsError', node => node.hasAttribute('hidden'))).toBe(true);
+    expect(await page.$eval('#stocksTable tbody tr td:nth-child(5)', node => node.textContent)).toBe('—Market quote unavailable');
+    expect(await page.$eval('#stocksTable tbody tr td:nth-child(3)', node => node.textContent)).toBe('$86.67');
     expect(requests).toBe(3);
     mode = 'cut'; await page.reload();
     await page.waitForSelector('#positionsError:not([hidden])');
