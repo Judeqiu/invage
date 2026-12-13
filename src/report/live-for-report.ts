@@ -25,7 +25,7 @@ export async function liveForDashboardReport(
     reportingCurrency, fxRates: foreign.length ? await fetchFxRates(foreign, reportingCurrency) : {},
   };
   const live = buildLivePositions(portfolio, prices, optionMarks, cash, deposits,
-    undefined, fx, { reportingCurrency });
+    undefined, fx, { reportingCurrency, stockCostSources: state });
   if (live.navComplete === false) {
     throw new Error('Dashboard report NAV unavailable: record every holding currency.');
   }

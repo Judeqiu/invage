@@ -389,7 +389,7 @@ export async function loadDashboardForSlug(
         : null,
       undefined,
       fx,
-      { resilient: true, reportingCurrency, allowEmpty: true },
+      { resilient: true, reportingCurrency, allowEmpty: true, stockCostSources: state },
     );
     for (const position of live.positions) {
       const stored = portfolio[position.ticker];
