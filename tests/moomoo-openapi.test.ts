@@ -1,3 +1,4 @@
+import { buildLivePositions } from '../src/report/dashboard-model.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -61,6 +62,39 @@ function bundle(over: Partial<MooMooRawBundle> = {}): MooMooRawBundle {
 }
 
 describe('MooMoo mapping', () => {
+  it.each([
+    ['2200','140.18','937882','625997.05',141.766],
+    ['22300','13.33','216756','-79344',13.278],
+    ['10','-3','100','0',10],
+    ['10','-3','0','20',-2],
+    ['10','-3',undefined,'20',-3],
+    ['10','0','50',undefined,0],
+  ] as const)('derives long stock cost from matching market value %s shares at %s, value %s, unrealized %s',
+    (qty, cost_price, market_val, unrealized_pl, expected) => {
+      const channel = 'custody';
+      const row = { code:'US.TEST', position_side:'LONG', currency:'USD', nominal_price:'50',
+        qty, cost_price, market_val, unrealized_pl, pl_val:'17' };
+      const snapshot = bundle({ positions:{ s:'ok', d:[row] } });
+      const lot = mapMooMooBundleToStatement(snapshot, channel, false).lots[0];
+      const portfolio = { 'TEST@custody': { ...lot.holding, currency:lot.currency } };
+      const account = { broker_id:'moomoo', account_id:snapshot.acc_id, channel, enabled:true,
+        label:'Local', source_id:'source', config:{} };
+      const live = (broker_id:string) => buildLivePositions(portfolio, {}, undefined, null, null, undefined,
+        { reportingCurrency:'SGD', fxRates:{ USD:1.25 } },
+        { stockCostSources:{ broker_connections:{ test:{ ...account, broker_id } } } });
+      const view = live('moomoo');
+      const stock = view.positions[0];
+      expect(stock.avgCost).toBeCloseTo(expected, 3);
+      expect(stock.brokerValues?.avg_price).toBe(Number(cost_price));
+      expect(lot.holding.avg_price).toBe(Number(cost_price));
+      expect(live('futubull').positions[0].avgCost).toBe(Number(cost_price));
+      if (market_val !== undefined && unrealized_pl !== undefined) {
+        expect(stock.stockCostSource).toBe('moomoo.unrealized');
+        expect(view.equityCost).toBe((Number(market_val) - Number(unrealized_pl)) * 1.25);
+        expect(view.totalPL).toBe(Number(unrealized_pl) * 1.25);
+      } else expect(stock.stockCostSource).toBeUndefined();
+    });
+
   it.each([['44305.2827','49580.2164',-5274.9337],['60000','49580.2164',10419.7836],['100','100',0],['-100','100',-200]])(
     'calculates a signed cushion from the same broker funds response: %s - %s', (total_assets,maintenance_margin,expected) => {
       const metrics=mapMooMooMarginMetrics({currency:'USD',total_assets,maintenance_margin},'2026-10-26')!;

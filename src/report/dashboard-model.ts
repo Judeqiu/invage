@@ -40,7 +40,7 @@ export function resolveDashboardChannel(raw: string | null | undefined): string 
 }
 
 export interface LivePosition {
-  stockCostSource?: 'ibkr.stockExecutions';
+  stockCostSource?: 'ibkr.stockExecutions' | 'moomoo.unrealized';
   demoProbability?: import('../demo/completion.js').DemoProbability;
   brokerValues?: import('../market/types.js').BrokerPositionValues;
   ticker: string;
