@@ -143,6 +143,8 @@ footer { color: var(--muted-foreground); border-color: var(--border); font-size:
   border: 0;
   border-radius: 50%;
   background: transparent;
+  /* Keep light figures legible as the dark table passes underneath. */
+  mix-blend-mode: screen;
   color: var(--foreground);
   cursor: pointer;
 }

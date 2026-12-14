@@ -285,22 +285,32 @@ it('returns to the Wheel Desk header without resetting the scrolled table', asyn
       if (viewport.hasTouch) {
         await frame.$eval(table, node => node.scrollIntoView({ block: 'center' }));
         expect(await frame.$eval('.risk-legend', node => node.getBoundingClientRect().bottom)).toBeLessThan(box.y);
-        const input = await page.createCDPSession();
-        const swipe = (xDistance: number, yDistance: number) => input.send('Input.synthesizeScrollGesture', {
-          x: viewport.width / 2, y: viewport.height / 2, xDistance, yDistance,
-          gestureSourceType: 'touch', preventFling: true,
-        });
+        const swipe = async (dx: number, dy: number) => {
+          const x = viewport.width / 2, y = viewport.height / 2;
+          const touch = await page.touchscreen.touchStart(x, y);
+          for (let step = 1; step <= 6; step++) {
+            await touch.move(x + dx * step / 6, y + dy * step / 6);
+          }
+          await touch.end();
+        };
         // A downward swipe at the top edge of the table should move the page.
         const start = await frame.evaluate(() => scrollY);
         await swipe(0, 100);
-        expect(await frame.evaluate(() => scrollY)).toBeLessThan(start);
+        await frame.waitForFunction(from => scrollY < from, {}, start);
         await swipe(-100, 0);
         await swipe(0, -100);
+        await frame.waitForFunction(selector => {
+          const node = document.querySelector(selector)!;
+          return node.scrollLeft > 0 && node.scrollTop > 0;
+        }, {}, table);
+        // Put the table behind the shortcut, as it is when the rows fill the screen.
+        await frame.$eval(table, node => node.scrollIntoView({ block: 'end' }));
+        expect(await frame.evaluate(({ x, y, width, height }, selector) =>
+          document.elementsFromPoint(x + width / 2, y + height / 2).includes(document.querySelector(selector)!),
+        box, table)).toBe(true);
       }
       const saved = await offsets();
       if (viewport.hasTouch) {
-        expect(saved[0]).toBeGreaterThan(0);
-        expect(saved[1]).toBeGreaterThan(0);
         const y = await frame.evaluate(() => scrollY);
         await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
         await frame.waitForFunction(from => scrollY > 0 && scrollY < from, {}, y);
