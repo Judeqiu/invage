@@ -61,7 +61,7 @@ it.skipIf(!existsSync(chrome))('fits the desk overview and tables, filters risk,
     const frame=page.frames().find(frame=>frame.url().endsWith('/dashboard/v2.html'))!;
     await frame.waitForFunction(()=>document.getElementById('loadProgress')?.getAttribute('aria-valuenow')==='8');
     expect(await frame.$$('#channelPills img')).toHaveLength(0);
-    expect(await frame.$$eval('#channelPills button', nodes => nodes.map(node => node.textContent))).toEqual(['All accounts', 'IBKR', 'moomoo', 'Tiger Brokers', 'Webull']);
+    expect(await frame.$$eval('#channelPills button', nodes => nodes.map(node => node.textContent))).toEqual(['All accounts', 'IBKR', 'moomoo', 'Tiger', 'Webull']);
     for(const [width,height] of [[1366,768],[1440,900],[1920,1080]]) {
       await page.setViewport({width,height});
       expect(await frame.evaluate(()=>document.getElementById('expiryRow')!.getBoundingClientRect().bottom<=innerHeight)).toBe(true);

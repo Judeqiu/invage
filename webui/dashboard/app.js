@@ -3270,6 +3270,19 @@ async function load(force = false) {
 }
 document.getElementById('dashboardRetry').addEventListener('click', () => void load(true));
 
+const backToTop = document.getElementById('backToTop');
+if (backToTop) {
+  const updateVisibility = () => backToTop.toggleAttribute('hidden', window.scrollY <= window.innerHeight);
+  window.addEventListener('scroll', updateVisibility, { passive: true });
+  window.addEventListener('resize', updateVisibility);
+  updateVisibility();
+  backToTop.addEventListener('click', () => {
+    el.dashboard.querySelector('h1').focus({ preventScroll: true });
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
+  });
+}
+
 el.dateSelect.addEventListener('change', (e) => {
   selectedDate = e.target.value;
   renderDate(selectedDate, selectedChannel);
