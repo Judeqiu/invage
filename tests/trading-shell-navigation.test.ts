@@ -8,7 +8,7 @@ import puppeteer, { type Page, type Viewport } from 'puppeteer-core';
 import { buildWebUiManifest } from 'utarus';
 import { expect, it, vi } from 'vitest';
 import { buildDashboardModel, buildLivePositions } from '../src/report/dashboard-model.js';
-import { dashboardConfig } from '../src/webapp/dashboard-config.js';
+import { dashboardConfig, readDashboardConfig } from '../src/webapp/dashboard-config.js';
 import type { DashboardPayload } from '../src/webapp/dashboard-data.js';
 import { createInvageChromeCatalogs, createInvageWebUi } from '../src/webapp/invage-webui.js';
 import { tradingShellFirstPaint } from '../src/webapp/trading-shell.js';
@@ -232,6 +232,93 @@ it('opens the tapped More destination on mobile and dismisses More when returnin
     }
   }, true);
 }, 45_000);
+
+it('returns to the Wheel Desk header without resetting the scrolled table', async () => {
+  await withTradingShell(async ({ origin, newPage, fixtures }) => {
+    const holdings: Parameters<typeof buildLivePositions>[0] = {};
+    for (let i = 0; i < 40; i++) {
+      holdings['put-' + i] = {
+        instrument: 'option', channel: 'moomoo', units: 1, currency: 'USD', avg_price: 500,
+        option: { underlying: 'AAPL', side: 'short', right: 'put', strike: 110 + i,
+          expiry: '2027-10-22', multiplier: 100, settlement: 'physical', mark: 1000 + i * 100 },
+      };
+    }
+    const live = buildLivePositions(holdings, { AAPL: 100 }, {}, null, null, '2026-10-22');
+    fixtures.set('/api/domain/invage/dashboard', withPageProjections({
+      empty: false, slug: 'navigation', displayName: 'Navigation test', productProfile: 'consultant',
+      productName: 'Velovest', generatedAt: '2026-10-22T10:00:00Z', benchmark: null,
+      brokerAsOf: { moomoo: '2026-10-22' }, equityPrices: { AAPL: 100 },
+      dashboardConfig: readDashboardConfig(), model: buildDashboardModel(live, []),
+    } satisfies DashboardPayload & { dashboardConfig: ReturnType<typeof readDashboardConfig> }));
+    fixtures.set('/api/domain/invage/option-history', { episodes: [], connections: [], gaps: [], next_offset: null });
+
+    const button = 'body > button[aria-label="Back to top"]';
+    const table = '.risk-card .table-scroll';
+    for (const viewport of [
+      { width: 390, height: 844, isMobile: true, hasTouch: true },
+      { width: 1440, height: 900, isMobile: false, hasTouch: false },
+    ]) {
+      const page = await newPage(viewport);
+      await page.goto(`${origin}/dashboard`, { waitUntil: 'domcontentloaded' });
+      await waitForDashboard(page);
+      const frame = (await (await page.waitForSelector('iframe.domain-page-frame'))!.contentFrame())!;
+      expect(await frame.$eval(button, node => node.hasAttribute('hidden'))).toBe(true);
+      const layout = () => frame.$eval(table, node => {
+        const box = node.getBoundingClientRect();
+        return [box.x, box.y + scrollY, box.width, box.height, document.documentElement.scrollHeight];
+      });
+      const before = await layout();
+      const scrollDown = () => frame.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await scrollDown();
+      await page.waitForSelector('.trading-shell.velovest-scrolled');
+      await frame.waitForSelector(button, { visible: true });
+      expect(await layout()).toEqual(before);
+      const box = (await (await frame.$(button))!.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x + box.width / 2).toBeGreaterThan(viewport.width - box.width);
+      expect(box.y + box.height / 2).toBeGreaterThan(viewport.height - box.height);
+      expect(await frame.$eval('.option-ledger-card .table-scroll', node => node.getBoundingClientRect().bottom))
+        .toBeLessThanOrEqual(await frame.$eval(button + ' svg', node => node.getBoundingClientRect().top));
+
+      const offsets = () => frame.$eval(table, node => [node.scrollLeft, node.scrollTop]);
+      if (viewport.hasTouch) {
+        await frame.$eval(table, node => node.scrollIntoView({ block: 'center' }));
+        expect(await frame.$eval('.risk-legend', node => node.getBoundingClientRect().bottom)).toBeLessThan(box.y);
+        const input = await page.createCDPSession();
+        const swipe = (xDistance: number, yDistance: number) => input.send('Input.synthesizeScrollGesture', {
+          x: viewport.width / 2, y: viewport.height / 2, xDistance, yDistance,
+          gestureSourceType: 'touch', preventFling: true,
+        });
+        // A downward swipe at the top edge of the table should move the page.
+        const start = await frame.evaluate(() => scrollY);
+        await swipe(0, 100);
+        expect(await frame.evaluate(() => scrollY)).toBeLessThan(start);
+        await swipe(-100, 0);
+        await swipe(0, -100);
+      }
+      const saved = await offsets();
+      if (viewport.hasTouch) {
+        expect(saved[0]).toBeGreaterThan(0);
+        expect(saved[1]).toBeGreaterThan(0);
+        const y = await frame.evaluate(() => scrollY);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        await frame.waitForFunction(from => scrollY > 0 && scrollY < from, {}, y);
+      } else {
+        await frame.focus(button);
+        await page.keyboard.press('Enter');
+      }
+      await frame.waitForFunction(() => scrollY === 0);
+      await page.waitForSelector('.trading-header', { visible: true });
+      expect(await frame.$eval(button, node => node.hasAttribute('hidden'))).toBe(true);
+      expect(await frame.evaluate(() => document.activeElement?.tagName)).toBe('H1');
+      expect(await offsets()).toEqual(saved);
+      await scrollDown();
+      await frame.waitForSelector(button, { visible: true });
+      await page.browserContext().close();
+    }
+  }, true);
+}, 30_000);
 
 it('loads the mobile Wheel Desk for an account with no holdings', async () => {
   await withTradingShell(async ({ origin, newPage, fixtures }) => {
