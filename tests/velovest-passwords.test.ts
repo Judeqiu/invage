@@ -78,6 +78,9 @@ beforeAll(async () => {
   execFileSync('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=127.0.0.1',
     '-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert], {stdio:'ignore'});
   server = createServer({ key: await readFile(key), cert: await readFile(cert) }, app);
+  // DevTools' navigation URL includes the local fragment. Check the actual
+  // request target and referrer reaching the HTTPS server instead.
+  server.prependListener('request', req => logs.push(req.url ?? '', req.headers.referer ?? ''));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   origin = 'https://127.0.0.1:' + (server.address() as AddressInfo).port;
@@ -203,8 +206,7 @@ it('changes a password from Settings and completes recovery from the signed-out 
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
-    page.on('console', entry => logs.push(entry.text()));
-    page.on('request', req => logs.push(req.url()));
+    page.on('console', entry => logs.push('browser ' + entry.text()));
     const signIn = async (value: string) => {
       await page.waitForSelector('#utarus-login-password:not([hidden]) #identifier', {visible:true});
       await page.type('#identifier', email);
@@ -245,8 +247,7 @@ it('changes a password from Settings and completes recovery from the signed-out 
     const context = await browser.createBrowserContext();
     const recovery = await context.newPage();
     recovery.setDefaultTimeout(10000);
-    recovery.on('request', req => logs.push(req.url()));
-    recovery.on('console', entry => logs.push(entry.text()));
+    recovery.on('console', entry => logs.push('browser ' + entry.text()));
     await recovery.setViewport({width:390, height:844, isMobile:true, hasTouch:true});
     await recovery.goto(origin+'/login');
     await recovery.click('a[href="/login/forgot"]');
@@ -258,6 +259,7 @@ it('changes a password from Settings and completes recovery from the signed-out 
     const url = await link(email);
     await recovery.goto(url.href);
     await recovery.waitForSelector('form[data-mode=reset] button:enabled',{visible:true});
+    expect(logs.includes('/login/reset')).toBe(true);
     expect(recovery.url() === origin+'/login/reset').toBe(true);
     expect(await recovery.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await recovery.type('#new', final);
