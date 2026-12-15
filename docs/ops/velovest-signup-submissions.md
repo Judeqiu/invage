@@ -195,3 +195,20 @@ Database tests require `UTARUS_TEST_DATABASE_URL` naming the dedicated
 `utarus_test_admin`. Their helper creates and drops disposable databases. Never
 substitute an application database. The browser fixture and mail transport are
 synthetic: these checks do not create production users or send customer emails.
+
+## Velovest password recovery
+
+For the consultant profile with local Utarus accounts, apply the rerunnable
+`src/signup/schema.sql` to the application database before activating this
+feature. It adds `velovest_signup.password_resets`. Recovery uses the signup
+SMTP sender and the HTTPS origin from `UTARUS_PUBLIC_BASE_URL`. Never record
+a reset link, password or request body in logs or support tickets.
+
+Settings → Security requires the current password and leaves sessions signed in.
+The new password must differ, match its confirmation and meet the Utarus minimum
+of 6 characters. Forgot password sends at most one message per address every
+60 seconds. Unknown addresses and repeat requests receive the same confirmation.
+Each link works once for 30 minutes. Its secret travels in the URL fragment and
+is removed from browser history on load. A password change or reset invalidates
+all outstanding links for that account. A reset also signs out existing web
+sessions. Test with disposable users and a captured mail transport only.

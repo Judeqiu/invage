@@ -23,6 +23,7 @@ import { requireAuth } from 'utarus';
 import { tradingShellFirstPaint } from './trading-shell.js';
 import { personalRiskManifest } from './experience-settings.js';
 import { mountPublicSignupApi } from '../signup/api.js';
+import { passwordRouter } from './passwords.js';
 import { readProductProfile } from '../agents/roster.js';
 import { managerManifest } from '../management/api.js';
 import { createAdminInvitationsRouter } from '../management/admin-invitations.js';
@@ -70,7 +71,16 @@ export function buildInvageApp(framework: Framework): Express {
     app.get('/domain-assets/invage/settings/brokers/index.html', requireAuth, brokerSettingsPage(webUi.staticDir, repository));
   }
   if (readProductProfile() === 'consultant') app.use('/api/admin', createAdminInvitationsRouter());
-  if (readProductProfile() === 'consultant') mountPublicSignupApi(app);
+  if (readProductProfile() === 'consultant') {
+    mountPublicSignupApi(app);
+    // Own the framework password path before its session-only handler.
+    // Public recovery also precedes the workflow-wide /api authentication.
+    app.use('/api/onboard', passwordRouter());
+    app.get(['/login/forgot', '/login/reset'], (_req, res) => {
+      res.set({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' });
+      res.sendFile(resolve(__dirname, '../../webui/login/recovery.html'));
+    });
+  }
   app.get('/api/webui/manifest', requireAuth, personalRiskManifest,
     ...(readProductProfile() === 'consultant' ? [managerManifest()] : []));
   app.use(buildWebApp(framework, { extraRouters: INVAGE_EXTRA_ROUTERS }));

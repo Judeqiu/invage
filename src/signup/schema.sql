@@ -71,3 +71,19 @@ CREATE TABLE IF NOT EXISTS velovest_signup.disabled_dates (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE ALL ON TABLE velovest_signup.disabled_dates FROM PUBLIC;
+
+-- Link secrets are never stored. Keep issuance times through the cooldown,
+-- even if a password changes immediately after a link is sent.
+CREATE TABLE IF NOT EXISTS velovest_signup.password_resets (
+    token_digest text PRIMARY KEY,
+    address_digest text NOT NULL,
+    user_id uuid NOT NULL REFERENCES utarus.users(id) ON DELETE CASCADE,
+    credential_binding text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    expires_at timestamptz NOT NULL
+);
+REVOKE ALL ON TABLE velovest_signup.password_resets FROM PUBLIC;
+CREATE INDEX IF NOT EXISTS password_resets_address_time
+    ON velovest_signup.password_resets(address_digest, requested_at);
+CREATE INDEX IF NOT EXISTS password_resets_user
+    ON velovest_signup.password_resets(user_id);

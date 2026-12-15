@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>Reset password · Velovest</title>
+  <link rel="stylesheet" href="/login/form.css">
+  <link rel="stylesheet" href="/domain-assets/invage/login/page.css">
+</head>
+<body>
+  <main class="velovest-login">
+    <section class="velovest-login__section">
+      <div class="velovest-login__panel">
+        <div class="velovest-login__intro">
+          <h1>Reset password</h1>
+          <p class="velovest-login__copy" id="timing"></p>
+        </div>
+        <div class="velovest-login__form-panel utarus-login">
+          <form method="post" class="utarus-login__form" data-mode="request" hidden>
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="email" required>
+            <button class="utarus-login__submit" type="submit" disabled>Send reset link</button>
+            <p role="status" aria-live="polite"></p>
+          </form>
+          <form method="post" class="utarus-login__form" data-mode="reset" hidden>
+            <label for="new">New password</label>
+            <input id="new" name="new_password" type="password" autocomplete="new-password" required>
+            <label for="confirm">Confirm new password</label>
+            <input id="confirm" name="confirm_password" type="password" autocomplete="new-password" required>
+            <button class="utarus-login__submit" type="submit" disabled>Reset password</button>
+            <p role="status" aria-live="polite"></p>
+          </form>
+          <p class="velovest-login__signup"><a href="/login">Back to sign in</a></p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/domain-assets/invage/settings/security/app.js"></script>
+</body>
+</html>

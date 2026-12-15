@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security · Velovest</title>
+  <link rel="stylesheet" href="../../report.css">
+  <link rel="stylesheet" href="./page.css">
+</head>
+<body>
+  <main>
+    <h1>Change password</h1>
+    <form method="post" data-mode="change">
+      <label>Current password<input type="password" name="current_password" autocomplete="current-password" required></label>
+      <label>New password<input type="password" name="new_password" autocomplete="new-password" required></label>
+      <label>Confirm new password<input type="password" name="confirm_password" autocomplete="new-password" required></label>
+      <button type="submit" disabled>Change password</button>
+      <p role="status" aria-live="polite"></p>
+    </form>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
