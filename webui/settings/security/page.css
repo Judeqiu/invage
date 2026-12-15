@@ -1,0 +1,12 @@
+body { margin: 0; background: transparent; }
+main { max-width: 640px; margin: 0 auto; padding: 24px; color: var(--foreground); }
+h1 { font-size: 24px; margin: 0 0 20px; }
+form, label { display: grid; gap: 8px; }
+form { gap: 16px; }
+label { font-weight: 500; }
+input, button { min-width: 0; padding: 10px 14px; font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: inherit; }
+button { justify-self: start; background: var(--ink); color: white; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+:is(button, input):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+[role=status] { font-size: 14px; line-height: 1.5; }
+[role=status][data-error] { color: var(--danger); }

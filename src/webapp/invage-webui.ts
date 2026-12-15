@@ -252,11 +252,13 @@ export function createInvageWebUi(): DomainWebUiExtension {
         title: 'Brokers',
       },
     ] satisfies NonNullable<DomainWebUiExtension['routes']>).filter(route => route.path !== '/option-risk' || readDashboardConfig().showOptionRiskCalculator); },
-    ...(consultant ? {visibleSettingsSections: ['brokers','credits','premarket-options']} : {}),
+    ...(consultant ? {visibleSettingsSections: ['brokers','credits','premarket-options','security']} : {}),
     settingsSections: [
       ...(consultant ? [{id:'credits',title:'Credits',description:'Your weekly AI credit allowance',icon:'credit-card',
         iframeSrc:'/domain-assets/invage/settings/credits/index.html',iframeHeightPx:520}, {id:'premarket-options',title:'Premarket options',description:'Daily short-put reports and notifications',
-        iframeSrc:'/domain-assets/invage/settings/premarket/index.html',iframeHeightPx:340}] : []),
+        iframeSrc:'/domain-assets/invage/settings/premarket/index.html',iframeHeightPx:340}, {
+        id:'security',title:'Security',description:'Change password',icon:'shield',
+        iframeSrc:'/domain-assets/invage/settings/security/index.html',iframeHeightPx:460}] : []),
       {id:'experience',title:'Your experience',description:'Choose the optional pages in your workspace',icon:'layout-dashboard',iframeSrc:'/domain-assets/invage/settings/experience/index.html',iframeHeightPx:460},
       {
         id: 'portfolio',
