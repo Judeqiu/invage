@@ -242,7 +242,6 @@ async function fetchOptionHistory(args: {
     const seen = new Set<string>();
     let token = '';
     for (let page = 0; ; page++) {
-      if (page >= 1000) throw new BrokerParseError('Tiger option history exceeded the page limit.');
       // order_transactions is limited to 60 requests/minute. Orders allow 120.
       if (page) await new Promise(resolve => setTimeout(resolve, method === 'orders' ? 500 : 1000));
       const env = await tigerExecute({ ...args, method, biz: {
@@ -393,15 +392,25 @@ export async function fetchTigerRawBundle(
     ? { ...await fetchOptionHistory({gateway,credentials,fetchImpl,timestamp:opts?.timestamp},plan,true),mode:plan.mode,gaps:[{kind:'coverage' as const,reference:null,reason:'Tiger Global execution history is not supported by order_transactions.'}] }
     : { ...await fetchOptionHistory({gateway,credentials,fetchImpl,timestamp:opts?.timestamp},plan),mode:plan.mode,gaps:[] } : undefined;
   snapshot.history = history;
+  // An execution can outlive its parent in Tiger's order archive. Detail
+  // requests enrich the already fetched pages and must not invalidate them.
+  async function orderDetail(id: string): Promise<Record<string, unknown> | undefined> {
+    await new Promise(resolve => setTimeout(resolve, 550));
+    const response = await tigerExecute({ gateway, credentials, fetchImpl, method: 'orders',
+      biz: { account, id, show_charges: true }, timestamp: opts?.timestamp,
+    }).catch(() => undefined);
+    if (!response || !envelopeOk(response)) return;
+    const data = response.data as Record<string, unknown> | null;
+    const rows = Array.isArray(data?.items) ? data.items : [data];
+    return rows.find(row => row?.id != null && String(row.id) === id &&
+      String(row.accountId ?? row.account) === account);
+  }
   if(history && account_kind !== 'global'){
     const existing=new Set(history.orders.map(row=>String(row.id)));
     for(const id of new Set(history.transactions.map(row=>String(row.orderId))))if(!existing.has(id)){
-      await new Promise(r=>setTimeout(r,550));
-      const response=await tigerExecute({gateway,credentials,fetchImpl,method:'orders',biz:{account,id,show_charges:true},timestamp:opts?.timestamp});
-      if(!envelopeOk(response))throw new BrokerHttpError('Tiger historical parent lookup failed');
-      const data=response.data as Record<string,unknown>;const rows=Array.isArray(data?.items)?data.items:data?.id!=null?[data]:[];
-      if(!rows.length)history.gaps.push({kind:'orders',reference:id,reason:'Parent order metadata unavailable.'});
-      history.orders.push(...rows);
+      const parent = await orderDetail(id);
+      if (parent) history.orders.push(parent);
+      else history.gaps.push({kind:'orders',reference:id,reason:'Execution parent order unavailable.'});
     }
   }
   const option_history = !opts?.history && hasOptions && account_kind !== 'global'
@@ -412,17 +421,10 @@ export async function fetchTigerRawBundle(
   for (const h of [history, option_history]) if (h) {
     for (const order of h.orders) {
       if (!(Number(order.filledQuantity) > 0) || order.commission != null && order.gst != null) continue;
-      await new Promise(r => setTimeout(r, 550));
-      try {
-        const response = await tigerExecute({gateway,credentials,fetchImpl,method:'orders',
-          biz:{account,id:String(order.id),show_charges:true},timestamp:opts?.timestamp,signal:AbortSignal.timeout(15_000)});
-        if (!envelopeOk(response)) throw new Error('Fee detail lookup failed');
-        const data = response.data as Record<string,unknown>;
-        const candidates = Array.isArray(data?.items) ? data.items : data?.id != null ? [data] : [];
-        const detail = candidates.find(row => String(row.id) === String(order.id));
-        if (!detail || String(detail.accountId ?? detail.account) !== account) throw new Error('Fee detail account/order mismatch');
+      const detail = await orderDetail(String(order.id));
+      if (detail) {
         for (const field of ['commission','gst','commissionCurrency','charges']) if (detail[field] != null) order[field] = detail[field];
-      } catch {
+      } else {
         if (history && h === history) history.gaps.push({kind:'coverage',reference:String(order.id),reason:'Tiger order fee itemization unavailable; reported order totals retained when present.'});
       }
     }

@@ -55,6 +55,10 @@ export function mapTigerHistory(bundle:TigerRawBundle,lots:BrokerLot[],channel:s
  for(const row of h.orders){account(row);if(row.secType==='OPT')putHistoryMultiplier(metadata,identity(row),row.multiplier);for(const leg of Array.isArray(row.legs)?row.legs as Row[]:[])if(leg.secType==='OPT')putHistoryMultiplier(metadata,identity(leg),leg.multiplier);}
  const ordersById=new Map(h.orders.map(row=>[text(row.id),row]));const byOrder=new Map<string,Row[]>();
  for(const row of h.transactions){account(row);const id=text(row.orderId);byOrder.set(id,[...(byOrder.get(id)??[]),row]);}
+ const reportedOrderGaps=new Set(h.gaps.filter(g=>g.kind==='orders').map(g=>g.reference));
+ for(const id of byOrder.keys())if(!ordersById.has(id)&&!reportedOrderGaps.has(id)){
+  gaps.push({kind:'orders',reference:id,reason:'Execution parent order unavailable.'});
+ }
  const fees=new Map<string,string>();for(const [id,rows]of byOrder){const parent=ordersById.get(id);if(parent)for(const [fill,fee]of tigerCommissions(parent,rows,h.end))fees.set(fill,fee);}
  let executions:BrokerHistoryExecution[]=h.transactions.flatMap(row=>{
   const parent=ordersById.get(text(row.orderId));
@@ -67,7 +71,6 @@ export function mapTigerHistory(bundle:TigerRawBundle,lots:BrokerLot[],channel:s
   const computed=multiplier?historyProduct(qty,price,multiplier):null;
   const gross=row.filledAmount!=null?amount(row.filledAmount):computed;
   if(isOption&&parent&&parent.secType!=='OPT')gaps.push({kind:'orders',reference:text(row.orderId),reason:'Multi-leg execution open/close intent not explicitly reported.'});
-  if(!parent)gaps.push({kind:'orders',reference:text(row.orderId),reason:'Execution parent order unavailable.'});
   return [{...scope,id:text(row.id),order_id:text(row.orderId),native_symbol:native,symbol:typeof mapped==='string'?mapped:null,instrument:isOption?'option' as const:'security' as const,
    side:direction,effect:isOption&&parent?.secType==='OPT'?effect(parent):'unknown' as const,executed_at:tigerHistoryTime(row.transactionTime,clock),clock,currency:text(row.currency),
    quantity:qty,price,multiplier,gross_cash:gross===null?null:direction==='buy'?negateDecimal(gross):gross,fee_cash:fees.get(text(row.id))??null,option:t?.option??null}];
