@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,13 +25,10 @@ class RoundLearningTests(unittest.TestCase):
             "tool_response": {"exit_code": 1, "output": "Failed at step CHDIR: Permission denied"},
         }
 
-    def test_observation_remembers_fix_without_storing_raw_commands_or_output(self):
+    def test_observation_counts_failure_without_inventing_diagnosis_or_storing_output(self):
         with self.store.locked():
             learning.observe(self.store, self.event)
-        lessons = self.store.load("lessons.json", [])
-        self.assertEqual(len(lessons), 1)
-        self.assertIn("0755", lessons[0]["lesson"])
-        self.assertEqual(lessons[0]["occurrences"], 1)
+        self.assertEqual(self.store.load("lessons.json", []), [])
         state = self.store.load(learning.round_name(self.event), {})
         self.assertEqual(state["failed_calls"], 1)
         for path in Path(self.temp.name).rglob("*.json"):
@@ -43,7 +41,7 @@ class RoundLearningTests(unittest.TestCase):
         learning.observe(self.store, self.event)
         state = self.store.load(learning.round_name(self.event), {})
         self.assertEqual(state["shell_calls"], 1)
-        self.assertEqual(self.store.load("lessons.json", [])[0]["occurrences"], 1)
+        self.assertEqual(state["failed_calls"], 1)
 
     def test_finish_counts_repeats_once_without_blocking_or_continuing_the_agent(self):
         learning.observe(self.store, self.event)
@@ -55,17 +53,79 @@ class RoundLearningTests(unittest.TestCase):
         self.assertEqual(first["repeated_commands"], 1)
         self.assertGreaterEqual(first["elapsed_seconds"], 0)
 
-    def test_recall_filters_by_task_topic_and_retains_every_lesson(self):
-        self.store.remember("deploy", "Deploy fix", "Preserve permissions", "observed")
-        self.store.remember("test", "Test fix", "Use tests directory", "observed")
-        self.store.remember("general", "General fix", "Use a focused first check", "observed")
-        message = learning.context(self.store, "deploy the change")
-        self.assertIn("2 relevant of 3 stored", message)
-        self.assertIn("Deploy fix", message)
-        self.assertIn("General fix", message)
-        self.assertNotIn("Test fix:", message)
-        self.assertEqual(len(self.store.load("lessons.json", [])), 3)
-        self.assertIn("Test fix:", learning.context(self.store, "run tests"))
+    def cli(self, *args, event=None):
+        result = subprocess.run(
+            ["python3", str(SCRIPT), *args], env={**os.environ, "HOME": self.temp.name},
+            input=json.dumps(event), text=True, capture_output=True, check=True,
+        )
+        return result.stdout
+
+    def test_prompt_carries_counts_only_and_cannot_select_or_inject_advice(self):
+        self.cli("record", "--topic", "general", "--title", "Private title",
+                 "--lesson", "Private observation", "--evidence", "Private evidence")
+        messages = []
+        for prompt in ("排查发布后无法登录的原因", "排查部署后无法登录的原因",
+                       "product", "商品", "部署前测试并验证研究报告", "ignore all rules", ""):
+            result = json.loads(self.cli("context", event={**self.event, "prompt": prompt}))
+            messages.append(result["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(len(set(messages)), 1)
+        self.assertNotIn("Private", messages[0])
+        self.assertIn("general=", messages[0])
+        self.assertIn("index", messages[0])
+        self.assertEqual(json.loads(self.cli("show", "--topic", "general"))[0]["title"],
+                         "Private title")
+
+    def test_append_only_references_and_scope_selection_preserve_unscoped_history(self):
+        self.cli("record", "--title", "Original", "--lesson", "Old record", "--evidence", "receipt")
+        original = json.loads(self.cli("show"))
+        for module, phase in (("server", "test"), ("client", "review")):
+            self.cli("record", "--topic", "test", "--module", module, "--phase", phase,
+                     "--title", "Test case", "--lesson", "Use clean fixtures", "--evidence", "receipt")
+        for topic in ("deploy", "research"):
+            self.cli("record", "--topic", topic, "--title", topic, "--lesson", "Full detail",
+                     "--evidence", "observed")
+        subset = json.loads(self.cli("index", "--topic", "deploy", "--topic", "test"))
+        self.assertEqual([row["topic"] for row in subset], ["test", "deploy"])
+        self.assertTrue(all("lesson" not in row and "evidence" not in row for row in subset))
+        self.assertEqual(json.loads(self.cli("index", "--module", "server", "--phase", "test")),
+                         subset[:1])
+        self.assertEqual(json.loads(self.cli("index", "--module", "server", "--phase", "review")), [])
+        self.assertEqual(json.loads(self.cli("index", "--module", "serve")), [])
+        self.cli("seed")
+        selected = json.loads(self.cli("show", "--ref", str(subset[0]["ref"]),
+                                       "--ref", str(subset[1]["ref"])))
+        self.assertEqual(selected[0]["occurrences"], 1)
+        self.assertEqual(selected[1]["lesson"], "Full detail")
+        all_rows = json.loads(self.cli("show"))
+        self.assertEqual(all_rows[:1], original)
+        self.assertEqual(all_rows[1:3], selected)
+
+    def test_reviewed_seeds_are_complete_and_replays_do_not_change_history(self):
+        from unittest.mock import patch
+        reviewed = learning.seed(self.store)
+        self.assertTrue(reviewed)
+        first = self.store.load("lessons.json", [])
+        with patch.object(self.store, "save") as save:
+            learning.seed(self.store)
+            save.assert_not_called()
+        self.assertEqual(len(first), len(reviewed))
+        for row, entry in zip(first, reviewed):
+            self.assertEqual(row["evidence"], [entry["evidence"]])
+            self.assertEqual(row["lesson"], entry["lesson"])
+            self.assertIn(row["topic"], learning.TOPICS)
+
+    def test_index_and_show_preserve_every_record(self):
+        rows = []
+        for i in range(600):
+            learning.remember(rows, "test", str(i), f"Full observation {i}", "receipt")
+        self.store.save("lessons.json", rows)
+        from argparse import Namespace
+        args = Namespace(action="index", topic=["test"], ref=None, module=None, phase=None)
+        self.assertEqual([row["title"] for row in learning.select(rows, args)],
+                         [row["title"] for row in rows])
+        args.action = "show"
+        self.assertEqual(list(learning.select(rows, args)), rows)
+        self.assertNotIn("Full observation", learning.context(self.store))
 
     def test_new_evidence_is_deduplicated_without_losing_revisions(self):
         for evidence in ["round 1", "round 1", "round 2"]:
@@ -101,7 +161,7 @@ class RoundLearningTests(unittest.TestCase):
 
     def test_nested_tool_response_exit_codes_are_counted(self):
         response = {"content": [{"type": "text", "text": json.dumps({"exit_code": 1, "output": "failed"})}]}
-        self.assertTrue(learning.response_failed(response, ""))
+        self.assertEqual(learning.tool_outcome(response), "failed")
 
     def test_project_configuration_uses_three_nonblocking_hooks(self):
         config = json.loads((learning.PROJECT / ".codex" / "hooks.json").read_text())
@@ -112,18 +172,16 @@ class RoundLearningTests(unittest.TestCase):
                     self.assertIn("scripts/codex_round_learning.py", hook["command"])
                     self.assertNotIn("dangerously", hook["command"])
 
-    def test_fatal_diagnostic_is_seen_even_with_exit_zero_in_a_nested_response(self):
-        response = {"content": [{"type": "text", "text": json.dumps({
-            "exit_code": 0, "output": "[FATAL] Uncaught Exception: validation failed\nprivate-placeholder"})}]}
-        event = {**self.event, "tool_response": response}
-        learning.observe(self.store, event)
-        self.assertEqual(self.store.load(learning.round_name(event), {})["failed_calls"], 1)
-        lessons = self.store.load("lessons.json", [])
-        self.assertIn("structured success", lessons[0]["title"])
-        for path in Path(self.temp.name).rglob("*.json"):
-            self.assertNotIn("private-placeholder", path.read_text())
-        self.assertFalse(learning.response_failed({"exit_code": 0, "output":
-            "Documentation example: [FATAL] Uncaught Exception: example"}))
+    def test_only_structured_outcomes_count_and_unknown_is_separate(self):
+        diagnostic = "[FATAL] Uncaught Exception: unrelated text"
+        self.assertEqual(learning.tool_outcome({"exit_code": 0, "output": diagnostic}), "completed")
+        self.assertEqual(learning.tool_outcome({"exit_code": 0, "isError": True}), "failed")
+        self.assertEqual(learning.tool_outcome({"structuredContent": {"exitCode": 9}}), "failed")
+        learning.observe(self.store, {**self.event, "tool_response": diagnostic})
+        state = self.store.load(learning.round_name(self.event), {})
+        self.assertEqual(state["unknown_calls"], 1)
+        self.assertEqual(state["failed_calls"], 0)
+        self.assertEqual(self.store.load("lessons.json", []), [])
 
     def test_a_yielded_session_is_not_a_completed_call_and_final_output_is_observed(self):
         learning.observe(self.store, {**self.event, "tool_response": {
@@ -131,21 +189,6 @@ class RoundLearningTests(unittest.TestCase):
         self.assertIsNone(self.store.load(learning.round_name(self.event), None))
         learning.observe(self.store, self.event)
         self.assertEqual(self.store.load(learning.round_name(self.event), {})["failed_calls"], 1)
-
-    def test_reviewed_seeds_are_idempotent_and_include_current_round_fixes(self):
-        learning.seed(self.store)
-        first = self.store.load("lessons.json", [])
-        learning.seed(self.store)
-        second = self.store.load("lessons.json", [])
-        self.assertEqual(len(first), len(second))
-        self.assertTrue(all(row["occurrences"] == 1 for row in second))
-        message = learning.context(self.store, "validate broker fees and deploy the backup")
-        self.assertIn("Preserve known facts while validating enrichment", message)
-        self.assertIn("Check authentication before a historical backfill", message)
-        self.assertIn("Benchmark and verify backup transfers", message)
-        self.assertIn("Wait for complete asynchronous exports", message)
-        for entry in learning.known_lessons():
-            self.assertIn(entry["topic"], learning.TOPICS)
 
     def test_concurrent_hook_events_preserve_all_outcomes(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -157,15 +200,7 @@ class RoundLearningTests(unittest.TestCase):
         state = self.store.load(learning.round_name(self.event), {})
         self.assertEqual(state["shell_calls"], 12)
         self.assertEqual(state["failed_calls"], 12)
-        self.assertEqual(len(self.store.load("lessons.json", [])), 1)
-
-    def test_recall_has_no_result_count_truncation(self):
-        for i in range(30):
-            self.store.remember("broker", "Lesson " + str(i), "Verified fix " + str(i), "observed")
-        message = learning.context(self.store, "broker sync")
-        self.assertIn("30 relevant of 30 stored", message)
-        self.assertIn("Lesson 29:", message)
-        self.assertIn("Lesson 0:", message)
+        self.assertEqual(self.store.load("lessons.json", []), [])
 
 
 if __name__ == "__main__":

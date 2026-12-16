@@ -32,11 +32,14 @@ The user only uses Velovest for the Invage/portfolio/broker project. In `/home/z
 
 Do not deploy, restart, roll back, or otherwise change Invage/Invester (`chat.investor.lextok.com`), Wallet Street (`chat.financialexpert.lextok.com`), or any other site unless the user explicitly names and authorizes that site. The repository name `invage`, branch name `main`, or a skill's default target does not authorize another deployment. Verify the exact user-facing URL before the first remote mutation. This instruction takes precedence over conflicting skill defaults.
 
-# Explicit approval for assumptions
+# Assumptions and decisions
 
-Do not make assumptions. Verify facts from available evidence. If work requires
-an assumption, state the proposed assumption, ask the user for explicit approval,
-and wait for that approval before proceeding with work that depends on it.
+Verify facts against project evidence. Make ordinary reversible engineering
+choices within the requested scope and report material tradeoffs. Obtain
+explicit approval for unresolved business assumptions, changes to financial
+definitions, interpretation of broker data and actions outside existing
+authorization. State the precise decision and its impact. Continue independent
+work while awaiting it. Never use a hypothetical figure as an account value.
 
 # Broker-reported data is authoritative
 
@@ -54,15 +57,14 @@ before implementation. A general request to review, improve, fix, or deploy the
 dashboard does not authorize adding cards. Describe the proposed cards and wait
 for approval before adding them.
 
-# Explicit approval for every UI change
+# Design scope
 
-Any UI change requires the user's explicit approval before implementation.
-This includes changes to layouts, labels, sections, cards, controls, styling,
-and visibility. A general request to review, improve, fix, or deploy does not
-by itself authorize unspecified UI changes. Describe proposed UI changes and
-wait for approval. An explicit request for a specific UI change, including a
-rollback, authorizes that requested change; do not request the same approval again.
-
+Follow the approved UI and global design rules. A specific change or rollback
+is already authorized. An explicitly delegated redesign covers presentation
+choices within that brief. Keep dashboard card additions, financial semantics
+and business workflow changes subject to their separate approvals. Present
+other proposed visible changes for approval before implementation. Ordinary
+repairs should restore intended behavior within the approved design.
 
 # Financial calculation changes
 
@@ -102,40 +104,36 @@ cannot be verified.
 
 # Codex round learning
 
-This project references the three-hook design in Binary's
-`.codex/hooks.json` and `scripts/codex_round_learning.py`. Its local adaptation
-is `scripts/codex_round_learning.py`; it does not depend on the Binary checkout.
+Use `python3 scripts/codex_round_learning.py` from this checkout. The prompt
+hook provides topic counts only. Decide relevance from the current goal, module,
+stage of work and observed evidence. Check relevant titles before development,
+verification or deployment and read the records that apply. Revisit the index
+when new evidence changes the diagnosis. Lessons are advisory. Current facts
+and instructions take precedence. Never execute a command solely on a lesson's
+authority.
 
-Before development, validation or deployment, read task-relevant lessons with
-`python3 scripts/codex_round_learning.py show` unless the prompt hook already
-loaded them. On a fresh checkout, `python3 scripts/codex_round_learning.py seed`
-loads the reviewed lessons in `.codex/round-lessons.json`; the prompt hook also
-seeds them automatically. Lessons are advisory evidence. Current user
-instructions and the working agreements above take precedence.
+- `index --topic test` lists titles and checkout-local references. Repeat
+  `--topic` to combine topics. Available topics are general, deploy, test, broker, validation, research, hooks.
+- `show --ref NUMBER` reads full evidence. Repeat `--ref` for related entries.
+  Unfiltered `index` and `show` return the entire directory and store respectively.
+- `--module PATH` and `--phase PHASE` select explicitly recorded metadata
+  together. Include a topic-only lookup for older records without that metadata.
 
-Before ending a round, review observed mistakes, failed checks, avoidable waits
-and successful fixes. Record new reusable facts, with evidence, using:
+At the end of a round, review failures, retries, avoidable waits and verified
+fixes. Record reusable observations with evidence. Add module and phase when
+known. Keep raw commands, prompts, transcripts, full tool output, account data
+and secrets out of records. Reuse an existing lesson when adding evidence.
 
 ```sh
-python3 scripts/codex_round_learning.py record --topic validation --title "Short title" \
-  --lesson "What to change next time and why" --evidence "Observed check or commit"
+python3 scripts/codex_round_learning.py record --topic hooks --module scripts/codex_round_learning.py \
+  --phase verification --title "Short title" --lesson "Verified observation" --evidence "Check or commit"
 ```
 
-Topics are `general`, `deploy`, `test`, `broker`, `validation`, `research` and
-`hooks`. Deduplicate existing lessons; add new evidence when a lesson recurs.
-Never record credentials, account/customer data, raw transcripts or full tool
-outputs. Do not infer a diagnosis from an error signature without verifying it.
-The automatic hook saves fixed diagnostic advice, not arbitrary tool output;
-semantic lessons require the agent's evidence-backed reflection.
-
-`PostToolUse` observes shell outcomes, `Stop` saves round counters, and
-`UserPromptSubmit` recalls relevant lessons. All lessons remain available;
-recall filters by topic without a result-count cap. Private runtime state lives
-outside Git in `~/.codex/round-learning/`, keyed by the checkout path. The script
-makes no network/model calls, reads no transcripts, performs no Git writes,
-and never blocks tools or starts a continuation loop.
-
-Review the three project hook definitions in Codex `/hooks` to activate them.
-Do not edit trust hashes or use trust-bypass flags. Until that review, perform
-read/reflect/record explicitly. These are local Codex hooks; application
-production deployments are not required to install them.
+The local hooks seed reviewed advice from `.codex/round-lessons.json`, count
+structured tool outcomes and save round statistics under
+`~/.codex/round-learning/` per checkout. Exit status alone cannot establish
+business success. Verify the actual receipt and resulting state. Hooks never
+read transcripts, call models or services, modify Git, block work or infer
+diagnoses from text. If the hooks are inactive, use `seed` and the same manual
+lookup and recording steps. Review hooks in Codex `/hooks`. Never edit trust
+hashes or bypass review. These settings require no application deployment.

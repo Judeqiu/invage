@@ -3,22 +3,19 @@
     "topic": "deploy",
     "title": "Release directory permissions",
     "lesson": "Set a committed export root to 0755 before rsync and verify service-user traversal. mkdtemp creates 0700 directories, and rsync -a can copy that mode into production and cause systemd 200/CHDIR.",
-    "evidence": "2026-10-28 broker-recovery round: Observed during the broker-history release workflow; the prepared committed exports subsequently used 0755.",
-    "match": "200/CHDIR|Failed at step CHDIR"
+    "evidence": "2026-10-28 broker-recovery round: Observed during the broker-history release workflow; the prepared committed exports subsequently used 0755."
   },
   {
     "topic": "test",
     "title": "Resolve the project test runner",
     "lesson": "If npx resolves a broken or cross-project Vitest launcher, verify its target and invoke node node_modules/vitest/vitest.mjs run with the focused test files. Do not alter product code to repair a foreign launcher.",
-    "evidence": "2026-10-28 broker-recovery round: The local npx launcher resolved into another checkout and failed to import @vitest/utils/helpers; direct local invocation passed.",
-    "match": "Cannot find module '[^'\\n]*/(?:@vitest|vitest)/"
+    "evidence": "2026-10-28 broker-recovery round: The local npx launcher resolved into another checkout and failed to import @vitest/utils/helpers; direct local invocation passed."
   },
   {
     "topic": "test",
     "title": "Use disposable database test configuration",
     "lesson": "Database integration tests require UTARUS_TEST_DATABASE_URL explicitly naming utarus_test_admin. Use the disposable-database helper; never substitute an application or production database, and report an unavailable integration check accurately.",
-    "evidence": "2026-10-28 broker-recovery round: The wider verification could not run database persistence tests without the dedicated admin URL.",
-    "match": "UTARUS_TEST_DATABASE_URL is required"
+    "evidence": "2026-10-28 broker-recovery round: The wider verification could not run database persistence tests without the dedicated admin URL."
   },
   {
     "topic": "test",
@@ -30,8 +27,7 @@
     "topic": "validation",
     "title": "Verify structured success after fatal diagnostics",
     "lesson": "A process can log [FATAL] Uncaught Exception and still return exit code zero. Require a completed validation receipt and explicit state/source checks; operator scripts should catch failures and set a nonzero exit status.",
-    "evidence": "2026-10-28 broker-recovery round: Several operator validation exceptions were logged as fatal while the shell reported exit zero; success was established only by the completed reconciliation receipt.",
-    "match": "^\\[FATAL\\] Uncaught Exception:"
+    "evidence": "2026-10-28 broker-recovery round: Several operator validation exceptions were logged as fatal while the shell reported exit zero; success was established only by the completed reconciliation receipt."
   },
   {
     "topic": "validation",
@@ -43,8 +39,7 @@
     "topic": "validation",
     "title": "Wait for complete asynchronous exports",
     "lesson": "Wait for the producer to finish successfully before parsing its output file. A yielded session and a growing file are unfinished work. Validate completion and parseability before dependent steps; investigate malformed input rather than assuming every parse error is a partial write.",
-    "evidence": "2026-10-28 broker-recovery round: A validation reader attempted to parse an export while its SSH producer was still running and received an unterminated-string JSON error.",
-    "match": "JSONDecodeError: Unterminated string|Unexpected end of JSON input"
+    "evidence": "2026-10-28 broker-recovery round: A validation reader attempted to parse an export while its SSH producer was still running and received an unterminated-string JSON error."
   },
   {
     "topic": "deploy",
@@ -62,8 +57,7 @@
     "topic": "broker",
     "title": "Check authentication before a historical backfill",
     "lesson": "Perform the smallest authorized account check before promising a historical recovery. HTTP 401 establishes a retrieval failure, not missing transactions or an expired-key diagnosis. Preserve retained data, continue independent authorized work and honor a user decision to leave the connection pending.",
-    "evidence": "2026-10-28 broker-recovery round: An additional account rejected discovery and cash-log requests with HTTP 401; that account was left pending at the user request.",
-    "match": "HTTP 401"
+    "evidence": "2026-10-28 broker-recovery round: An additional account rejected discovery and cash-log requests with HTTP 401; that account was left pending at the user request."
   },
   {
     "topic": "broker",
