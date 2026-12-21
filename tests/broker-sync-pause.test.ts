@@ -23,8 +23,9 @@ vi.mock('../src/brokers/sync-notification.js', async original => ({
   ...await original<object>(), publishBrokerSyncFailure: vi.fn(), publishBrokerSyncSuccess: vi.fn(),
 }));
 
+const { databaseUrl, runtime } = await useTestDatabase();
+
 it('pauses Full sync through Settings, survives scans, and retries with changed access only', async () => {
-  const { databaseUrl, runtime } = await useTestDatabase();
   const pool = new pg.Pool({ connectionString: databaseUrl });
   try {
     await database.migratePortfolioRepository(pool);

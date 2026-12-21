@@ -12,6 +12,8 @@ When the broker reports an expired or invalid token, automatic pulls for that co
 
 The pause applies to automatic retries and daily runs. Explicit manual sync remains available to check a fix made at the broker. Pending Full sync requests survive restarts. When the broker rejects a history request after returning a valid current snapshot, the current data can still be saved while history waits at its previous checkpoint. Other accounts continue to sync. A daily batch with a missing account cannot publish a complete snapshot.
 
+For retries created before access revisions existed, run `node --import tsx scripts/migrate-broker-sync-pauses.ts` with the service environment and data root. Review the aggregate preview, then add `--apply` to pause matching jobs. The migration follows recorded Flex codes through consecutive failed-attempt lockouts to the original rejection and recognizes explicit Webull codes. Repeated denials at the signed Moomoo or Futubull account authorization endpoint indicate an access problem. The migration leaves isolated HTTP errors, unrelated failures, changed bindings, rotated access, active jobs and disabled accounts untouched. It does not contact a broker, send notifications or modify saved financial data. Rerunning it can repair an interrupted metadata update.
+
 The classification in `src/brokers/sync-pause.ts` uses broker-specific protocol codes. Timeouts, rate limits and ambiguous failures keep the existing retry behavior. A bare HTTP 401 does not prove token expiry. The durable retry record stores the reason code and an opaque access revision. It never needs the secret or a hash of it.
 
 ## Tiger, Webull, IBKR and Futubull
