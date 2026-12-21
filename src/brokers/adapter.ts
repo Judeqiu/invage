@@ -21,7 +21,7 @@ import { assertBrokerHistory, type BrokerHistory, type BrokerHistorySyncPlan } f
 export type BrokerRawKind = 'xml' | 'json' | 'text';
 
 export interface BrokerRawPayload {
-  historyDeferred?: { reason: string };
+  historyDeferred?: { reason: string; pause?: import('./sync-pause.js').SyncPauseReason };
   history?: BrokerHistory;
   historyUnavailable?: {broker_id:string;channel:string;plan:BrokerHistorySyncPlan;reason:string};
   historyAttachments?: Array<{ body:Buffer; kind:'xml'|'json' }>;

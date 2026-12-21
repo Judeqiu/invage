@@ -79,6 +79,7 @@ export interface BrokerStatement {
 }
 
 export interface BrokerApplyResult {
+  syncPause?: string;
   deferred?: Array<'cash' | 'positions'>;
   positionsAsOf?: string;
   /** A deterministic history conflict does not retry a successfully saved snapshot. */

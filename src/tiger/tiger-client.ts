@@ -1,5 +1,6 @@
 import {tigerHistoryTime,tigerMarketClock} from './tiger-markets.js';
-import { deferredHistoryReason } from '../brokers/history-fetch.js';
+import { MissingBrokerCredentials, syncPauseReason } from '../brokers/sync-pause.js';
+import { historyFailure } from '../brokers/history-fetch.js';
 import { brokerRequestSignal } from '../brokers/network.js';
 import type { BrokerHistory, BrokerHistorySyncPlan } from '../brokers/history.js';
 import { BrokerHttpError, BrokerParseError } from '../brokers/errors.js';
@@ -182,6 +183,7 @@ export async function tigerExecute(args: {
       throw new BrokerHttpError(`Tiger ${args.method} response signature is invalid.`);
     }
   }
+  if (String(json.code) === '2400') throw new BrokerHttpError('Tiger rejected the access token.', '2400');
   // Tiger may encode data as a JSON string (as handled by TigerResponse in its SDK).
   if (typeof json.data === 'string') {
     try {
@@ -228,7 +230,10 @@ export async function fetchTigerFundDetails(args: {
       if(!data.items.length)throw new Error('Fund detail pagination did not advance');
       start+=data.items.length;expectedPage++;
     }
-  } catch (error) { evidence.gaps.push(error instanceof Error ? error.message : 'Fund detail retrieval failed'); }
+  } catch (error) {
+    if (syncPauseReason('tiger', error)) throw error;
+    evidence.gaps.push(error instanceof Error ? error.message : 'Fund detail retrieval failed');
+  }
   return evidence;
 }
 
@@ -305,7 +310,7 @@ export async function fetchTigerRawBundle(
   opts?: { fetchImpl?: typeof fetch; timestamp?: string; gateway?: string; history?: BrokerHistorySyncPlan; retainedHistory?:BrokerHistory; snapshotOnly?: boolean },
 ): Promise<TigerRawBundle> {
   if (credentials.license.toUpperCase() === 'TBHK' && !credentials.token?.trim()) {
-    throw new BrokerParseError(
+    throw new MissingBrokerCredentials(
       'TBHK license requires a token. Generate it on the developer portal and paste it (expires ~30 days).',
     );
   }
@@ -330,7 +335,8 @@ export async function fetchTigerRawBundle(
       timestamp: opts?.timestamp,
     });
     if (!envelopeOk(managed)) managed = null;
-  } catch {
+  } catch (error) {
+    if (syncPauseReason('tiger', error)) throw error;
     managed = null;
   }
   const account_kind = accountKindFromManaged(managed, account);
@@ -398,7 +404,10 @@ export async function fetchTigerRawBundle(
     await new Promise(resolve => setTimeout(resolve, 550));
     const response = await tigerExecute({ gateway, credentials, fetchImpl, method: 'orders',
       biz: { account, id, show_charges: true }, timestamp: opts?.timestamp,
-    }).catch(() => undefined);
+    }).catch(error => {
+      if (syncPauseReason('tiger', error)) throw error;
+      return undefined;
+    });
     if (!response || !envelopeOk(response)) return;
     const data = response.data as Record<string, unknown> | null;
     const rows = Array.isArray(data?.items) ? data.items : [data];
@@ -435,6 +444,6 @@ export async function fetchTigerRawBundle(
   }
     return { ...snapshot, ...(history ? { history } : {}), ...(option_history ? { option_history } : {}) };
   } catch (error) {
-    return { ...snapshot, history_error: deferredHistoryReason('Tiger', error) };
+    return { ...snapshot, ...historyFailure('tiger', 'Tiger', error) };
   }
 }

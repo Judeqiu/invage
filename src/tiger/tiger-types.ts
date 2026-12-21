@@ -10,6 +10,7 @@ export interface TigerGatewayEnvelope {
 
 export interface TigerRawBundle {
   history_error?: string;
+  history_pause?: import('../brokers/sync-pause.js').SyncPauseReason;
   schema: 'invage.tiger.raw.v1';
   fetched_at: string;
   gateway: string;

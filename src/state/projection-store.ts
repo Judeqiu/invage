@@ -56,7 +56,7 @@ export function portfolioSnapshotsKey(userId: string): string {
 export function portfolioFingerprint(state: InvestorState): string {
   const snapshotKey = portfolioSnapshotsKey(state.user.id);
   const connections = Object.fromEntries(Object.entries(state.broker_connections ?? {}).map(([id, conn]) => {
-    const { sync_schedule, ...rest } = conn as import('./portfolio-state.js').BrokerAccountConnection;
+    const { sync_schedule, access_revision, ...rest } = conn as import('./portfolio-state.js').BrokerAccountConnection;
     return [id, rest];
   }));
   const fingerprint=createHash('sha256').update(JSON.stringify([PROJECTION_VERSION, CALCULATION_VERSION, state.user.id, state.profile.display_name,

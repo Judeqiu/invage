@@ -19,11 +19,12 @@ export function prepareBrokerConnectionMetadata(state: InvestorState) {
 export type BrokerConnectionMetadata = ReturnType<typeof prepareBrokerConnectionMetadata>;
 
 /** Retry receipts can change after the connection's last account write. */
-export async function publishBrokerRetryMetadata(userId: string, connectionId: string, binding: string) {
+export async function publishBrokerRetryMetadata(userId: string, connectionId: string, binding: string, accessRevision?: string) {
   const repository = portfolioRepository();
   if (!repository) return;
   try {
-    await repository.updateBrokerRetryMetadata(userId, connectionId, binding, brokerSyncRetry(userId, connectionId, binding));
+    const retry = brokerSyncRetry(userId, connectionId, binding, accessRevision);
+    await repository.updateBrokerRetryMetadata(userId, connectionId, binding, retry);
   } catch (error) {
     console.error('[broker/connection-metadata] Could not publish sync retry status', error);
   }

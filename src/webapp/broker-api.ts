@@ -1,4 +1,4 @@
-import { brokerSyncRetry, brokerSyncBinding } from '../brokers/sync-retries.js';
+import { brokerSyncPause, brokerSyncStatus, brokerSyncBinding } from '../brokers/sync-retries.js';
 import { saveInvestor, type InvestorSnapshot } from '../state/investor-store.js';
 import { createBrokerSyncJobs } from '../brokers/sync-all.js';
 /**
@@ -78,7 +78,9 @@ async function readBrokerConnectionsForSyncStatus(req: Request) {
   }
   const { state } = await sessionInvestor(req);
   return { userId: state.user.id,
-    connections: Object.entries(readBrokerAccountModel(state).connections).map(([id, connection]) => ({ ...connection, id })) };
+    connections: Object.entries(readBrokerAccountModel(state).connections).map(([id, connection]) => ({
+      ...connection, id, sync_pause: connection.enabled ? brokerSyncPause(state.user.id, id, connection) : undefined,
+    })) };
 }
 
 function jsonError(
@@ -193,8 +195,8 @@ export function createBrokerConnectionsRouter(): Router {
           // at is the actual sync time; as_of is the broker statement's date.
           updatedAt: conn.last_sync?.at ?? null,
           status: progress === 'running' ? 'Syncing' : progress === 'pending' ? 'Queued'
-            : !conn.enabled ? 'Paused' : conn.last_sync?.ok === false ? 'Failed'
-            : conn.last_sync?.ok ? 'Synced' : 'Never synced',
+            : conn.sync_pause || (!conn.enabled ? 'Paused' : conn.last_sync?.ok === false ? 'Failed'
+            : conn.last_sync?.ok ? 'Synced' : 'Never synced'),
         };
       });
       const latest = items.map(item => item.updatedAt).filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
@@ -365,7 +367,13 @@ export function createBrokerConnectionsRouter(): Router {
       const runId = error instanceof BrokerAccountSyncFailure ? error.runId : undefined;
       const helpId = snapshot && attemptHelp(snapshot, connectionScope(req), full ? 'full_sync' : 'sync', { error, runId });
       const connection = snapshot && readBrokerAccountModel(snapshot.state).connections[String(req.params.id)];
-      const retry = connection?.enabled && brokerSyncRetry(snapshot!.state.user.id, String(req.params.id), brokerSyncBinding(connection));
+      const { pause, retry } = snapshot && connection?.enabled
+        ? brokerSyncStatus(snapshot.state.user.id, String(req.params.id), brokerSyncBinding(connection), connection.access_revision)
+        : { retry: null };
+      if (pause) {
+        res.status(409).json({ error: 'sync_paused', message: pause, ...(helpId && { help_id: helpId }) });
+        return;
+      }
       if (retry) {
         res.status(202).json({ queued: true, retry_at: retry.retry_at,
           message: 'Sync queued for automatic retry. Your last saved data remains available.', ...(helpId && { help_id: helpId }) });

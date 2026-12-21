@@ -13,6 +13,7 @@ let managedAccounts = {};
 let dirty = new Set();
 let history = {};
 let syncActivity = null;
+let pauseFeedbackId;
 const accountHelp = new Map();
 let openingHelp = false;
 
@@ -66,6 +67,7 @@ function elapsedTime(started) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 function syncResult(result) {
+  if (result.error === 'sync_paused') return ['attention', 'Sync paused', result.message];
   if (result.queued) return ['attention', 'Sync queued for retry', result.message || 'Your last saved data remains available. An automatic retry is scheduled.'];
   const applied = result.applied || {};
   if (applied.deferred?.length || applied.historyReconciliationDeferred || applied.skipped?.length) {
@@ -74,7 +76,7 @@ function syncResult(result) {
       ...(applied.historyReconciliationDeferred ? ['Historical reconciliation was deferred.'] : []),
       ...new Set((applied.skipped || []).map(item => `${item.symbol ? item.symbol + ': ' : ''}${item.reason}`)),
     ];
-    return ['attention', 'Sync finished with items to review', details.join(' ')];
+    return ['attention', applied.syncPause ? 'Sync paused' : 'Sync finished with items to review', details.join(' ')];
   }
   return ['success', 'Sync complete', 'The broker response has been processed. Account status and sync history are up to date.'];
 }
@@ -89,6 +91,7 @@ function error(message) {
 }
 async function json(response) {
   const body = await response.json().catch(() => ({}));
+  if (response.status === 409 && body.error === 'sync_paused') return body;
   if (!response.ok) throw Object.assign(new Error(body.message || body.error || `HTTP ${response.status}`), { helpId: body.help_id });
   return body;
 }
@@ -112,6 +115,7 @@ async function run(task, { sync, accountId, setup } = {}) {
   let result;
   let completed = false;
   if (sync) {
+    pauseFeedbackId = undefined;
     syncActivity = sync;
     syncFeedback('working', `${sync.full ? 'Full sync' : 'Sync'} in progress · ${sync.label}`,
       sync.full ? 'Requesting available broker history and the latest account data. Full sync can take several minutes. Keep this page open to see the result.'
@@ -137,6 +141,7 @@ async function run(task, { sync, accountId, setup } = {}) {
     }
     if (sync) {
       const [state, title, message] = syncResult(result);
+      if (result.error === 'sync_paused' || result.applied?.syncPause) pauseFeedbackId = sync.id;
       const support = state === 'attention' ? setupHelp(sync.id, result.help_id) : undefined;
       if (support) accountHelp.set(sync.id, support);
       else accountHelp.delete(sync.id);
@@ -169,6 +174,11 @@ async function run(task, { sync, accountId, setup } = {}) {
 }
 async function load(initial) {
   data = initial ?? await call('/broker-accounts');
+  if (pauseFeedbackId && !data.connections.some(c => c.id === pauseFeedbackId && c.sync_pause)) {
+    el.feedback.hidden = true;
+    el.feedback.replaceChildren();
+    pauseFeedbackId = undefined;
+  }
   if (managed) await loadHistory(managed, false);
   render();
 }
@@ -176,7 +186,13 @@ async function loadHistory(id, more = false) {
   const prior = more ? history[id] : null;
   const page = await call(`/broker-accounts/${encodeURIComponent(id)}/sync-history${prior?.next_offset != null ? `?offset=${prior.next_offset}` : ''}`);
   history[id] = { ...page, runs: [...(prior?.runs || []), ...page.runs] };
-  render();
+  // A slow history response must not replace the form while access is being edited.
+  const section = el.list.querySelector('[data-sync-history]');
+  const connection = data.connections.find(c => c.id === id);
+  if (section && connection && managed === id) {
+    section.innerHTML = historyHtml(connection);
+    bindActions(section);
+  }
 }
 function when(value) {
   return value ? new Date(value).toLocaleString() : '—';
@@ -248,7 +264,7 @@ function existingCard(c) {
   const s = source(c.source_id);
   const open = managed === c.id;
   const help = accountHelp.get(c.id) ?? { connection_id: c.id };
-  const last = c.sync_retry ? c.last_sync?.ok === true ? 'Current positions and cash saved. Historical reconciliation will retry automatically.' : 'Sync will retry automatically. Your last saved data remains available.'
+  const last = c.sync_pause ? c.sync_pause : c.sync_retry ? c.last_sync?.ok === true ? 'Current positions and cash saved. Historical reconciliation will retry automatically.' : 'Sync will retry automatically. Your last saved data remains available.'
     : c.last_sync?.ok === false ? `Last sync failed: ${c.last_sync.error}`
     : c.last_sync?.ok === true ? `Last sync: ${c.last_sync.as_of || c.last_sync.at}` : 'Never synced';
   const status = c.status === 'needs_setup' ? c.account_id ? 'Access incomplete' : 'Select account'
@@ -294,7 +310,7 @@ function existingCard(c) {
       <div class="actions"><button data-action="save-account" data-id="${esc(c.id)}" ${busy ? 'disabled' : ''}>Save account</button></div>
       ${b.id === 'futubull' ? '' : guide(b)}
       <h3>Sync history</h3>
-      ${historyHtml(c)}
+      <div data-sync-history>${historyHtml(c)}</div>
     </div>` : ''}
   </section>`;
 }
@@ -339,6 +355,9 @@ function wizardHtml() {
     ` : ''}
   </section>`;
 }
+function bindActions(container) {
+  container.querySelectorAll('[data-action]').forEach(node => node.addEventListener('click', () => action(node)));
+}
 function render() {
   if (!data) return;
   el.list.innerHTML = `<div class="actions"><button class="primary" data-action="start" ${busy ? 'disabled' : ''}>Add broker account</button>
@@ -347,7 +366,7 @@ function render() {
       ${data.catalog.map(b => `<button data-action="choose-broker" data-id="${esc(b.id)}">${esc(b.display_name)}</button>`).join('')}</div>` : ''}
     ${wizard ? wizardHtml() : ''}
     ${data.connections.length ? data.connections.map(existingCard).join('') : '<p class="hint">No broker accounts connected yet.</p>'}`;
-  el.list.querySelectorAll('[data-action]').forEach(node => node.addEventListener('click', () => action(node)));
+  bindActions(el.list);
   for (const input of el.list.querySelectorAll('.connector .manage input, .connector .manage textarea, .connector .manage select')) {
     input.addEventListener('input', () => {
       if (!managed) return;
