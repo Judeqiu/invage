@@ -113,6 +113,12 @@ export function brokerSyncBinding(connection: { broker_id: string; account_id?: 
   return JSON.stringify([connection.broker_id, connection.account_id, connection.channel, connection.source_id]);
 }
 
+// Only reuse an attempt within one scheduler tick, for exactly the same
+// investor, account binding and credential revision.
+export function recoveryKey(userId: string, id: string, connection: BrokerAccountConnection): string {
+  return JSON.stringify([userId, id, brokerSyncBinding(connection), connection.access_revision]);
+}
+
 export function brokerSyncStatus(userId: string, connectionId: string, binding: string, accessRevision?: string): {
   pause?: string;
   retry: { attempts: number; retry_at: string } | null;

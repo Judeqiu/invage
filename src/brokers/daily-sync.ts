@@ -1,5 +1,5 @@
 import type { InvestorState } from '../state/portfolio-state.js';
-import { brokerSyncPause } from './sync-retries.js';
+import { brokerSyncPause, recoveryKey } from './sync-retries.js';
 import { readBrokerSyncConfig } from '../webapp/dashboard-config.js';
 import { withBrokerSyncBatchNotifications, type BrokerSyncBatchNotice } from './sync-notification.js';
 import { getBrokerConnector } from './catalog.js';
@@ -25,7 +25,8 @@ function onlyPausedAccountsRemain(state: InvestorState, eligible: Record<string,
 }
 
 /** Every user is scanned on each tick, so existing and future accounts opt in automatically. */
-export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<typeof runtime> = {}): Promise<void> {
+export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<typeof runtime> = {},
+  resumed?: ReadonlyMap<string, 'succeeded' | 'failed'>): Promise<void> {
   const deps = { ...runtime, ...overrides };
   const config = deps.readBrokerSyncConfig();
   if (!config.enabled) return;
@@ -81,7 +82,12 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
               results.find(account => account.id === id)!.status = 'paused';
               continue;
             }
-            await deps.syncBrokerAccount(fresh, id, undefined, 'scheduled');
+            const recovery = resumed?.get(recoveryKey(fresh.state.user.id, id, connection));
+            if (recovery === 'failed') {
+              results.find(account => account.id === id)!.status = 'failed';
+              continue;
+            }
+            if (!recovery) await deps.syncBrokerAccount(fresh, id, undefined, 'scheduled');
             const updated = await deps.loadInvestor(slug);
             const progress = updated.state.daily_broker_sync;
             if (!progress || progress.date !== date) throw new Error('Daily broker sync batch changed.');

@@ -1,3 +1,4 @@
+import { retryBrokerSyncs } from '../src/brokers/scheduler.js';
 import { beginBrokerSync, brokerSyncBinding, finishBrokerSync, pauseBrokerSync } from '../src/brokers/sync-retries.js';
 vi.mock('utarus', async original => ({ ...await original<typeof import('utarus')>(), notifyUser: vi.fn(async () => ({ notification: {}, delivery: [] })) }));
 import { readBrokerSyncConfig } from '../src/webapp/dashboard-config.js';
@@ -218,7 +219,11 @@ it('leaves blocked accounts pending without repeatedly running the batch or decl
     await runDailyBrokerSyncs(at('06:00:00', '2026-10-24'), f.deps);
     expect(f.events).toEqual([`sync:alice:${other}`, `sync:alice:${other}`]);
     patchBrokerSource(f.users.get('alice')!.state, f.alice.source, { token: 'replacement' });
-    await runDailyBrokerSyncs(at('06:01:00', '2026-10-24'), f.deps);
+    const now = at('06:01:00', '2026-10-24');
+    const resumed = await retryBrokerSyncs(now, f.deps);
+    expect(f.deps.syncBrokerAccount.mock.calls.at(-1)?.[4]).toBe(true);
+    await runDailyBrokerSyncs(now, f.deps, resumed);
+    expect(f.deps.syncBrokerAccount).toHaveBeenCalledTimes(3);
     expect(f.events.slice(-2)).toEqual([`sync:alice:${paused}`, 'snapshot:alice:2026-10-24']);
   } finally { finishBrokerSync(job, true); }
 });

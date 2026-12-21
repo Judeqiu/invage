@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
+import cookieParser from 'cookie-parser';
+import { requireAuth } from 'utarus';
 import pg from 'pg';
 import request from 'supertest';
 import { expect, it, vi } from 'vitest';
@@ -17,11 +19,6 @@ import { dueBrokerSyncs, queueFullBrokerSync } from '../src/brokers/sync-retries
 import { createBrokerConnectionsRouter } from '../src/webapp/broker-api.js';
 import { publishBrokerSyncFailure } from '../src/brokers/sync-notification.js';
 
-const session = vi.hoisted(() => vi.fn());
-vi.mock('utarus', async original => ({ ...await original<object>(), loadSessionState: session }));
-vi.mock('../src/webapp/portfolio-session.js', async original => ({
-  ...await original<object>(), portfolioSessionUserId: (req: { user: { userId: string } }) => req.user.userId,
-}));
 vi.mock('../src/brokers/sync-notification.js', async original => ({
   ...await original<object>(), publishBrokerSyncFailure: vi.fn(), publishBrokerSyncSuccess: vi.fn(),
 }));
@@ -47,25 +44,32 @@ it('pauses Full sync through Settings, survives scans, and retries with changed 
       config: { activity_query_id: '123' } });
     await saveInvestor(initial);
     const app = express();
-    app.use(express.json(), (req, _res, next) => { Object.assign(req, { user: { userId } }); next(); });
-    session.mockImplementation(() => loadInvestor(userId));
+    const token = randomUUID();
+    await runtime.webAuth.issueSession({
+      token, expiresAt: Date.now() + 60_000,
+      identity: { user: { type: 'user', displayName: 'Investor', userId }, origin: { origin: 'registered-user', userId } },
+    });
+    app.use(express.json(), cookieParser(), requireAuth);
     app.use(createBrokerConnectionsRouter());
-    const settings = async () => (await request(app).get('/broker-accounts').expect(200)).body.connections[0];
+    const client = request.agent(app).set('Cookie', 'bindrive_session=' + token);
+    const settings = async () => (await client.get('/broker-accounts').expect(200)).body.connections[0];
     const change = async (source: string, token: string) => {
-      await request(app).patch('/broker-access/' + source).send({ credentials: { token } }).expect(200);
+      await client.patch('/broker-access/' + source).send({ credentials: { token } }).expect(200);
     };
     const fetch = vi.spyOn(adapters.ibkr, 'fetchRaw')
       .mockRejectedValueOnce(new FlexHttpError('1012', 'test-expired'))
       .mockRejectedValueOnce(new FlexHttpError('1015', 'test-invalid'))
       .mockResolvedValueOnce({ kind: 'xml', body: Buffer.from('<FlexQueryResponse><FlexStatement accountId="A" fromDate="20261001" toDate="20261023"><OpenPositions/><CashReport><CashReportCurrency accountId="A" currency="USD" endingCash="100"/></CashReport></FlexStatement></FlexQueryResponse>') });
-    const failed = await request(app).post('/broker-accounts/' + id + '/sync').send({ full_sync: true }).expect(409);
+    const failed = await client.post('/broker-accounts/' + id + '/sync').send({ full_sync: true }).expect(409);
     expect(failed.body).toMatchObject({ error: 'sync_paused', message: expect.stringContaining('token expired') });
     expect(failed.body.queued).toBeUndefined();
     expect(publishBrokerSyncFailure).toHaveBeenCalledWith(userId, 'Interactive Brokers', 'Investments',
       failed.body.message, { retryScheduled: false });
     expect(await settings()).toMatchObject({ status: 'paused', enabled: true, sync_pause: failed.body.message, sync_retry: null });
-    const status = await request(app).get('/broker-sync/status').expect(200);
+    const status = await client.get('/broker-sync/status').expect(200);
     expect(status.body.items[0].status).toContain('token expired');
+    const history = await client.get('/broker-accounts/' + id + '/sync-history').expect(200);
+    expect(history.body.runs[0]).toMatchObject({ ok: false, error: failed.body.message });
     const future = new Date('2099-01-01');
     expect(dueBrokerSyncs(future)).toEqual([]);
     const [paused] = dueBrokerSyncs(future, true);
@@ -73,7 +77,7 @@ it('pauses Full sync through Settings, survives scans, and retries with changed 
     queueFullBrokerSync(userId, id, paused.binding);
     await change(other, 'changed-unrelated');
     await change(access, 'test-expired');
-    await request(app).patch('/broker-accounts/' + id).send({ label: 'Renamed' }).expect(200);
+    await client.patch('/broker-accounts/' + id).send({ label: 'Renamed' }).expect(200);
     await retryBrokerSyncs(future);
     expect(fetch).toHaveBeenCalledOnce();
     expect((await loadInvestor(userId)).state.cash).toEqual(state.cash);
