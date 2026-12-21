@@ -30,3 +30,21 @@ it('legacy revision conflicts reapply retained evidence while preserving concurr
  expect(fetch).toHaveBeenCalledOnce();expect(stored.profile.display_name).toBe('Concurrent');
  expect(readBrokerConnections(stored).ibkr.last_sync?.ok).toBe(true);
 });
+
+it('respects the same credential pause on connector-keyed accounts', async () => {
+  const { patchBrokerConnection } = await import('../src/brokers/connections.js');
+  const { retryBrokerSyncs } = await import('../src/brokers/scheduler.js');
+  const { FlexHttpError } = await import('../src/ibkr/flex-client.js');
+  const fetch = vi.spyOn(adapters.ibkr, 'fetchRaw').mockRejectedValueOnce(new FlexHttpError('1012', 'expired'))
+    .mockResolvedValueOnce({ kind: 'xml', body: xml });
+  await expect(syncBrokerConnection({ state: structuredClone(stored), revision }, 'ibkr', { full: true }))
+    .rejects.toThrow('token expired');
+  await retryBrokerSyncs(new Date('2099-01-01'));
+  expect(fetch).toHaveBeenCalledOnce();
+  patchBrokerConnection(stored, 'ibkr', { credentials: { token: 'replacement' } });
+  await retryBrokerSyncs();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][0].token).toBe('replacement');
+  expect(fetch.mock.calls[1][1]?.history?.mode).toBe('full');
+  expect(readBrokerConnections(stored).ibkr.last_sync?.ok).toBe(true);
+});

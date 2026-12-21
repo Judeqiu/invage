@@ -1,9 +1,10 @@
+import { beginBrokerSync, brokerSyncBinding, finishBrokerSync, pauseBrokerSync } from '../src/brokers/sync-retries.js';
 vi.mock('utarus', async original => ({ ...await original<typeof import('utarus')>(), notifyUser: vi.fn(async () => ({ notification: {}, delivery: [] })) }));
 import { readBrokerSyncConfig } from '../src/webapp/dashboard-config.js';
 import { notifyUser } from 'utarus';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InvestorSnapshot } from '../src/state/investor-store.js';
-import { addBrokerAccount, addBrokerSource, patchBrokerAccount } from '../src/brokers/accounts.js';
+import { addBrokerAccount, addBrokerSource, patchBrokerAccount, patchBrokerSource, readBrokerAccountModel } from '../src/brokers/accounts.js';
 import { runDailyBrokerSyncs } from '../src/brokers/daily-sync.js';
 
 function fixture() {
@@ -196,4 +197,28 @@ it('supports midnight and 23:59 Singapore schedules while retaining the original
     expect(f.deps.syncBrokerAccount).toHaveBeenCalledTimes(3);
     expect(f.events.at(-1)).toBe('snapshot:alice:2026-10-23');
   } finally { log.mockRestore(); }
+});
+
+it('leaves blocked accounts pending without repeatedly running the batch or declaring a complete snapshot', async () => {
+  const f = fixture();
+  const [paused, other] = f.alice.ids;
+  const state = f.users.get('alice')!.state;
+  const conn = readBrokerAccountModel(state).connections[paused];
+  const job = beginBrokerSync(state.user.id, paused, brokerSyncBinding(conn), true);
+  pauseBrokerSync(job, 'expired');
+  try {
+    await runDailyBrokerSyncs(at(), f.deps);
+    await runDailyBrokerSyncs(at('07:00:00'), f.deps);
+    expect(f.events).toEqual([`sync:alice:${other}`]);
+    expect(notifyUser).toHaveBeenCalledOnce();
+    const body = vi.mocked(notifyUser).mock.calls[0][0].body;
+    expect(body).toContain('A: paused');
+    expect(body).not.toContain('automatic retry');
+    expect(f.deps.capturePortfolioSnapshot).not.toHaveBeenCalled();
+    await runDailyBrokerSyncs(at('06:00:00', '2026-10-24'), f.deps);
+    expect(f.events).toEqual([`sync:alice:${other}`, `sync:alice:${other}`]);
+    patchBrokerSource(f.users.get('alice')!.state, f.alice.source, { token: 'replacement' });
+    await runDailyBrokerSyncs(at('06:01:00', '2026-10-24'), f.deps);
+    expect(f.events.slice(-2)).toEqual([`sync:alice:${paused}`, 'snapshot:alice:2026-10-24']);
+  } finally { finishBrokerSync(job, true); }
 });

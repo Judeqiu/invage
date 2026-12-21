@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { deferredHistoryReason } from '../brokers/history-fetch.js';
+import { syncPauseReason } from '../brokers/sync-pause.js';
+import { historyFailure } from '../brokers/history-fetch.js';
 import { brokerRequestSignal } from '../brokers/network.js';
 import { BrokerHttpError, BrokerParseError } from '../brokers/errors.js';
 import { moomooNonce, moomooSignContent, parseSignAlg, signMooMooRequest, type MooMooSignAlg } from './moomoo-sign.js';
@@ -88,7 +89,14 @@ async function moomooRequest(args: {
   logRateHeaders(res);
   args.onResponse?.(res);
   if (!res.ok) {
-    throw new BrokerHttpError(`MooMoo ${args.path} HTTP ${res.status}`, String(res.status));
+    // The Cloud API sends the protocol code inside non-2xx responses.
+    // Keep the body out of errors and preserve existing HTTP rate-limit handling.
+    let code = String(res.status);
+    if (res.status === 401 || res.status === 439) {
+      const body = await res.json().catch(() => null) as { errcode?: number } | null;
+      if (body?.errcode === -12102 || body?.errcode === -12009) code = String(body.errcode);
+    }
+    throw new BrokerHttpError(`MooMoo ${args.path} HTTP ${res.status}`, code);
   }
   // Moomoo sends uint64 account IDs as JSON numbers. Preserve their source
   // digits before JavaScript rounds them beyond Number.MAX_SAFE_INTEGER.
@@ -320,7 +328,8 @@ async function fetchOrderDetails(accId: string, orders: Record<string, unknown>[
         }
         rows.push(...result.d);
         for (const id of requested) if (!result.d.some(r => String(r.order_id) === id)) gaps.push({ reference:id, reason:'Historical parent-order details are unavailable.' });
-      } catch {
+      } catch (error) {
+        if (syncPauseReason('moomoo', error)) throw error;
         for (const id of requested) gaps.push({ reference:id, reason:'Historical parent-order details could not be fetched; retry on the next sync.' });
       }
     }
@@ -356,7 +365,8 @@ async function fetchOrderFees(accId: string, orders: Record<string, unknown>[], 
       const orderCurrency = currencies.size === 1 ? [...currencies][0] : undefined;
       parseMooMooOrderFees(row, id, accId, orderCurrency);
       rows.push(row);
-    } catch {
+    } catch (error) {
+      if (syncPauseReason('moomoo', error)) throw error;
       gaps.push({ reference:id, reason:'Order fees unavailable or invalid; retry with a later sync (Full sync for older orders).' });
     }
   }
@@ -371,7 +381,7 @@ async function fetchCashLogEvidence(accId:string,codes:string[],plan:BrokerHisto
    let env:MooMooEnvelope;for(let attempt=0;;attempt++){try{env=await getWithSkewRetry({path:`/api/v1.0/accounts/${encodeURIComponent(accId)}/cash_logs`,query,credentials,fetchImpl});failIfError(env,'cash_logs');break;}catch(error){if(!(error instanceof BrokerHttpError)||!['429','-12011'].includes(error.vendorCode??'')||attempt>=3)throw error;await new Promise(r=>setTimeout(r,1000*2**attempt));}}
    const d=env.d as {cash_logs?:unknown;completed?:unknown;page_flag?:unknown};if(!Array.isArray(d?.cash_logs)||typeof d.completed!=='boolean'||d.cash_logs.some(r=>!r||typeof r!=='object'||Array.isArray(r)))throw Error('Incomplete cash logs');
    group.rows.push(...d.cash_logs);if(d.completed){group.complete=true;break;}if(typeof d.page_flag!=='string'||!d.page_flag||seen.has(d.page_flag))throw Error('Cash log cursor did not advance');cursor=d.page_flag;seen.add(cursor);await new Promise(r=>setTimeout(r,650));
-  }}catch{gaps.push({reference:code,reason:'Cash-log fee evidence unavailable or incomplete; retry fee enrichment.'});}
+  }}catch(error){if(syncPauseReason('moomoo', error))throw error;gaps.push({reference:code,reason:'Cash-log fee evidence unavailable or incomplete; retry fee enrichment.'});}
   await new Promise(r=>setTimeout(r,650));
  }
  return {groups,gaps};
@@ -598,7 +608,7 @@ export async function fetchMooMooRawBundle(
   const pendingCodes=[...new Set([...(retained?.executions.filter(e=>e.instrument==='option'&&e.order_id&&pendingOrders.has(e.order_id)).map(e=>e.native_symbol)??[]),...missingMetadata])];
   const feePlan={...plan,from:retained&&retained.sync.from<plan.from?retained.sync.from:plan.from};
   const fee_fills_history:NonNullable<MooMooRawBundle['fee_fills_history']>=[];const extraGaps:NonNullable<MooMooRawBundle['fee_gaps']>=[];
-  const revisit=async(code:string)=>{try{const fetched=await fetchHistory(acc_id,credentials,fetchImpl,feePlan,'fills_history',code);fee_fills_history.push({code,from:feePlan.from,through:feePlan.through,rows:fetched.rows});}catch{extraGaps.push({reference:code,reason:missingMetadata.has(code)?'Retained contract fill history unavailable; pending metadata was not discarded.':'Retained fee fill history unavailable; pending fees were not discarded.'});}await new Promise(r=>setTimeout(r,650));};
+  const revisit=async(code:string)=>{try{const fetched=await fetchHistory(acc_id,credentials,fetchImpl,feePlan,'fills_history',code);fee_fills_history.push({code,from:feePlan.from,through:feePlan.through,rows:fetched.rows});}catch(error){if(syncPauseReason('moomoo', error))throw error;extraGaps.push({reference:code,reason:missingMetadata.has(code)?'Retained contract fill history unavailable; pending metadata was not discarded.':'Retained fee fill history unavailable; pending fees were not discarded.'});}await new Promise(r=>setTimeout(r,650));};
   if(plan.mode==='incremental')for(const code of pendingCodes)await revisit(code);
   let allFills=[...fills_history.rows,...fee_fills_history.flatMap(g=>g.rows)];
   const option_basicinfo=await fetchOptionBasicInfo(positions,credentials,fetchImpl,allFills);
@@ -623,7 +633,7 @@ export async function fetchMooMooRawBundle(
     return { ...snapshot, funds:latestFunds, fetched_at:new Date().toISOString(), option_basicinfo, fills_history, orders_history, orders_details: details.rows,
       history_mode: plan.mode, history_gaps: details.gaps, orders_fees: fees.rows, cash_logs:cash.groups, fee_fills_history, fee_gaps:[...fees.gaps,...cash.gaps,...extraGaps] };
   } catch (error) {
-    const option_basicinfo = await fetchOptionBasicInfo(positions, credentials, fetchImpl);
-    return { ...snapshot, option_basicinfo, history_error: deferredHistoryReason('MooMoo/Futubull', error) };
+    const option_basicinfo = syncPauseReason('moomoo', error) ? [] : await fetchOptionBasicInfo(positions, credentials, fetchImpl);
+    return { ...snapshot, option_basicinfo, ...historyFailure('moomoo', 'MooMoo/Futubull', error) };
   }
 }

@@ -1,4 +1,4 @@
-import { deferredHistoryReason } from '../brokers/history-fetch.js';
+import { historyFailure } from '../brokers/history-fetch.js';
 /**
  * IBKR Flex catalog adapter. Fetch + Flex XML parse only.
  * csv_tables is a syncBrokerConnection overlay (usesCsvTables signal).
@@ -67,7 +67,8 @@ export const ibkrFlexAdapter: BrokerConnectorAdapter = {
     const history=mapFlexHistory(reports,account,channel,effective,gaps);
     return {kind:'xml',body:xml,history,historyAttachments:attachments};
     } catch (error) {
-      return {kind:'xml',body:xml,historyAttachments:attachments,historyDeferred:{reason:deferredHistoryReason('IBKR',error)}};
+      const failure = historyFailure('ibkr', 'IBKR', error);
+      return {kind:'xml',body:xml,historyAttachments:attachments,historyDeferred:{reason:failure.history_error, pause:failure.history_pause}};
     }
   },
   parseToStatement(raw: BrokerRawPayload, channel: string, includeHistory = true) {

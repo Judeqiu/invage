@@ -21,6 +21,7 @@ export interface MooMooRawBundle {
   /** Account-wide cash activity, independent of option fee evidence. */
   account_cash_logs?: CloudCashLedgerEvidence;
   history_error?: string;
+  history_pause?: import('../brokers/sync-pause.js').SyncPauseReason;
   schema: 'invage.moomoo.raw.v1' | 'invage.futubull.cloud.raw.v1';
   fetched_at: string;
   acc_id: string;

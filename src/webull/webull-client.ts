@@ -1,4 +1,5 @@
-import { deferredHistoryReason } from '../brokers/history-fetch.js';
+import { syncPauseReason } from '../brokers/sync-pause.js';
+import { historyFailure } from '../brokers/history-fetch.js';
 import { brokerRequestSignal } from '../brokers/network.js';
 import { webullOrderFees } from './webull-fees.js';
 import { randomBytes } from 'node:crypto';
@@ -303,7 +304,8 @@ export async function fetchWebullRawBundle(
             detail.client_order_id !== clientId ||
             detail.account_id != null && String(detail.account_id) !== account_id) throw new Error('Fee detail binding missing');
         order_details.push(detail);
-      } catch {
+      } catch (error) {
+        if (syncPauseReason('webull', error)) throw error;
         fee_gaps.push({kind:'coverage',reference:String(order.order_id),reason:'Webull order fee details unavailable; missing amounts remain unknown.'});
       }
     }
@@ -311,7 +313,7 @@ export async function fetchWebullRawBundle(
     return { ...snapshot, option_history, order_details, fee_gaps, history_plan: opts?.history };
   } catch (error) {
     // Discard incomplete pages, not the independently fetched account snapshot.
-    return { ...snapshot, history_error: deferredHistoryReason('Webull', error) };
+    return { ...snapshot, ...historyFailure('webull', 'Webull', error) };
   }
 }
 

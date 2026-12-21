@@ -1,3 +1,5 @@
+import type { InvestorState } from '../state/portfolio-state.js';
+import { brokerSyncPause } from './sync-retries.js';
 import { readBrokerSyncConfig } from '../webapp/dashboard-config.js';
 import { withBrokerSyncBatchNotifications, type BrokerSyncBatchNotice } from './sync-notification.js';
 import { getBrokerConnector } from './catalog.js';
@@ -12,6 +14,15 @@ const runtime = { readBrokerSyncConfig, listUserIds, loadInvestor, saveInvestor,
   capturePortfolioSnapshot: captureBrokerBatchSnapshot };
 const RETRY_MS = 30 * 60_000;
 const LEASE_MS = 6 * 60 * 60_000;
+
+// Paused accounts remain required for a complete snapshot. Avoid claiming
+// and notifying the same incomplete batch on every tick.
+function onlyPausedAccountsRemain(state: InvestorState, eligible: Record<string, string>, synced: Record<string, string>) {
+  const pending = Object.keys(eligible).filter(id => synced[id] !== eligible[id]);
+  if (!pending.length) return false;
+  const connections = readBrokerAccountModel(state).connections;
+  return pending.every(id => brokerSyncPause(state.user.id, id, connections[id]));
+}
 
 /** Every user is scanned on each tick, so existing and future accounts opt in automatically. */
 export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<typeof runtime> = {}): Promise<void> {
@@ -40,6 +51,7 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
         }
         const completed = batch;
         if (completed.completed_at && Object.entries(eligible).every(([id, key]) => completed.synced_accounts[id] === key)) return;
+        if (onlyPausedAccountsRemain(snapshot.state, eligible, batch.synced_accounts)) return;
         if (portfolioRepository()) {
           snapshot = await deps.loadInvestor(slug);
           if (snapshot.revision !== eligibility.revision) throw new Error('Broker schedule changed while preparing the batch');
@@ -64,6 +76,11 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
           try {
             const fresh = await deps.loadInvestor(slug);
             if (accounts(fresh.state)[id] !== key || deps.brokerSyncInProgress(fresh.state.user.id, id)) continue;
+            const connection = readBrokerAccountModel(fresh.state).connections[id];
+            if (brokerSyncPause(fresh.state.user.id, id, connection)) {
+              results.find(account => account.id === id)!.status = 'paused';
+              continue;
+            }
             await deps.syncBrokerAccount(fresh, id, undefined, 'scheduled');
             const updated = await deps.loadInvestor(slug);
             const progress = updated.state.daily_broker_sync;
@@ -86,8 +103,12 @@ export async function runDailyBrokerSyncs(now = new Date(), overrides: Partial<t
           delete batch.retry_after;
         } else {
           notice.snapshotStatus = 'skipped';
-          notice.retryScheduled = true;
-          batch.retry_after = new Date(now.getTime() + RETRY_MS).toISOString();
+          if (onlyPausedAccountsRemain(fresh.state, accounts(fresh.state), batch.synced_accounts)) {
+            delete batch.retry_after;
+          } else {
+            notice.retryScheduled = true;
+            batch.retry_after = new Date(now.getTime() + RETRY_MS).toISOString();
+          }
         }
         delete batch.lease_until;
         await deps.saveInvestor(fresh);

@@ -8,6 +8,8 @@ const requests=[];
 let syncReply = {status:200, body:{applied:{}}};
 let releaseSync = null;
 let holdSync = false;
+let releaseHistory;
+let holdHistory = false;
 let failRefresh = false;
 const server=createServer(async(req,res)=>{
  try{const path=new URL(req.url,'http://localhost').pathname;
@@ -15,11 +17,18 @@ const server=createServer(async(req,res)=>{
  if(path==='/accounts.js'){res.setHeader('Content-Type','text/javascript');res.end(await readFile('webui/settings/brokers/accounts.js'));return;}
  if(path.startsWith('/api/')){res.setHeader('Content-Type','application/json');
   if(req.method==='POST'||req.method==='PATCH'){let text='';for await(const part of req)text+=part;requests.push({path,body:JSON.parse(text)});
+   if(path.endsWith('/broker-access/s-tiger')) {
+    const account = payload.connections.find(c=>c.id==='tiger-A');
+    delete account.sync_pause;
+    account.status='retrying';
+    account.sync_retry={attempts:1,retry_at:new Date().toISOString()};
+   }
    if(path.endsWith('/sync')) {
     if(holdSync) await new Promise(resolve=>{releaseSync=resolve;});
     res.statusCode=syncReply.status;res.end(JSON.stringify(syncReply.body));return;
    }
    res.end(JSON.stringify({applied:{}}));return;}
+  if(holdHistory && path.endsWith('sync-history')) await new Promise(resolve=>{releaseHistory=resolve;});
   if(failRefresh && path.endsWith('broker-accounts')) {res.statusCode=503;res.end(JSON.stringify({error:'Refresh unavailable'}));return;}
   res.end(JSON.stringify(path.endsWith('sync-history')?{runs:[],next_offset:null}:payload));return;}
  res.setHeader('Content-Type','text/html');res.end(await readFile('webui/settings/brokers/index.html'));
@@ -57,6 +66,31 @@ try{const page=await browser.newPage();const errors=[];page.on('pageerror',e=>er
  await page.reload({waitUntil:'networkidle0'});
  const card=await page.$eval('[data-action="sync"][data-id="tiger-A"]',node=>node.closest('.connector').textContent);
  assert.match(card,/Retrying/);assert.match(card,/retry automatically/);assert.doesNotMatch(card,/Sync error/);
+ // The same card should show the reason and let the user rotate access.
+ const pause='Sync paused. The broker token expired. Update credentials under Manage → Access.';
+ Object.assign(tiger,{status:'paused',sync_pause:pause,sync_retry:null,last_sync:{ok:false,error:pause}});
+ payload.catalog.find(b=>b.id==='tiger').fields=[{role:'source',id:'token',label:'Token',type:'secret'}];
+ syncReply={status:409,body:{error:'sync_paused',message:pause}};
+ await page.click('[data-action="sync"][data-id="tiger-A"]');
+ await page.waitForFunction(()=>document.getElementById('sync-feedback').textContent.includes('token expired') &&
+  !document.querySelector('[data-action="manage"][data-id="tiger-A"]').disabled);
+ const tigerCard=()=>page.$eval('[data-action="manage"][data-id="tiger-A"]',node=>node.closest('.connector').textContent);
+ assert.match(await tigerCard(),/Paused.*token expired.*Manage → Access/s);
+ assert.doesNotMatch(await tigerCard(),/retry automatically|Retrying/);
+ holdHistory=true;
+ await page.click('[data-action="manage"][data-id="tiger-A"]');
+ await page.waitForSelector('#access-token');
+ assert.equal(await page.$eval('#access-token',node=>node.type),'password');
+ await page.type('#access-token','test-new-access');
+ holdHistory=false;releaseHistory();
+ await page.waitForFunction(()=>document.querySelector('[data-sync-history]').textContent.includes('No sync runs yet.'));
+ assert.equal(await page.$eval('#access-token',node=>node.value),'test-new-access');
+ await page.click('[data-action="save-access"][data-id="tiger-A"]');
+ await page.waitForFunction(()=>document.querySelector('[data-action="manage"][data-id="tiger-A"]').closest('.connector').textContent.includes('Retrying'));
+ assert.equal(requests.at(-1).path,'/api/domain/invage/broker-access/s-tiger');
+ assert.equal(requests.at(-1).body.credentials.token,'test-new-access');
+ assert.doesNotMatch(await page.$eval('body',node=>node.innerText),/token expired|test-new-access/);
+ await page.click('[data-action="manage"][data-id="tiger-A"]');
  // Server outcomes must remain distinct, including a successful sync followed by a failed refresh.
  async function checkOutcome(reply, expected, refreshFailure=false) {
   syncReply=reply;failRefresh=refreshFailure;
@@ -85,5 +119,5 @@ try{const page=await browser.newPage();const errors=[];page.on('pageerror',e=>er
  await page.waitForFunction(()=>!document.querySelector('[data-action="sync"][data-id="moomoo-A"]').disabled);
  assert.deepEqual(errors,[]);await mkdir('/tmp/invage-full-sync-ui',{recursive:true});await page.screenshot({path:'/tmp/invage-full-sync-ui/brokers.png',fullPage:true});
  await page.setViewport({width:420,height:1000});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.screenshot({path:'/tmp/invage-full-sync-ui/brokers-mobile.png',fullPage:true});
- console.log('Broker UI passed: sync progress, elapsed time, duplicate prevention, success, queued retry, partial results, errors, refresh failure, reduced motion, mobile layout and existing account controls.');
+ console.log('Broker UI passed: sync progress, elapsed time, duplicate prevention, success, queued retry, paused sync and credential rotation, partial results, errors, refresh failure, reduced motion, mobile layout and existing account controls.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

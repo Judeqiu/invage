@@ -1,3 +1,4 @@
+import { FlexHttpError } from '../src/ibkr/flex-client.js';
 import { dueBrokerSyncs } from '../src/brokers/sync-retries.js';
 import { retryBrokerSyncs } from '../src/brokers/scheduler.js';
 import { registerPortfolioRefresher } from '../src/state/projection-events.js';
@@ -15,7 +16,7 @@ vi.mock('../src/brokers/sync-notification.js', async importOriginal => ({
   publishBrokerSyncFailure: notices.failure,
 }));
 
-const { addBrokerAccount, addBrokerSource, patchBrokerAccount, readBrokerAccountModel, syncBrokerAccount } = await import('../src/brokers/accounts.js');
+const { addBrokerAccount, addBrokerSource, patchBrokerAccount, patchBrokerSource, publicBrokerAccounts, readBrokerAccountModel, syncBrokerAccount } = await import('../src/brokers/accounts.js');
 const { listBrokerSyncRuns } = await import('../src/brokers/sync-history.js');
 const { brokerRawDataFile, fetchRawData } = await import('../src/raw-data/store.js');
 const { adapters } = await import('../src/brokers/adapter.js');
@@ -228,4 +229,57 @@ it('saves current data and queues history retry without advancing the existing h
   expect(stored.broker_history).toEqual(before);
   expect(result.applied.skipped).toContainEqual(expect.objectContaining({reason:expect.stringContaining('reconciliation queued')}));
   expect(dueBrokerSyncs(new Date(Date.now()+60_000))).toHaveLength(1);
+});
+
+it('pauses on Flex expiry during full history while preserving valid snapshot data', async () => {
+  const get = vi.fn(async (path: string, params: Record<string, string>) => {
+    if (path === 'GetStatement') return Buffer.from(emptyReport);
+    if (params.fd) return Buffer.from('<FlexStatementResponse><Status>Fail</Status><ErrorCode>1012</ErrorCode><ErrorMessage>secret1234</ErrorMessage></FlexStatementResponse>');
+    return Buffer.from('<FlexStatementResponse><Status>Success</Status><ReferenceCode>ref</ReferenceCode></FlexStatementResponse>');
+  });
+  const result = await syncBrokerAccount({ state: structuredClone(stored), revision }, id,
+    { kind: 'ibkr', flex: { get, sleepMs: async () => {} } }, 'manual', true);
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(result.applied.cash).toEqual([{ currency: 'USD', amount: 100 }]);
+  expect(result.applied.syncPause).toContain('token expired');
+  expect(JSON.stringify(result.applied.skipped)).not.toMatch(/queued|secret1234/);
+  expect(publicBrokerAccounts(stored).connections[0]).toMatchObject({
+    status: 'paused', sync_pause: result.applied.syncPause, sync_retry: null, last_sync: { ok: true },
+  });
+  const later = new Date(Date.now() + 86400000);
+  await retryBrokerSyncs(later);
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(dueBrokerSyncs(later)).toEqual([]);
+  expect(dueBrokerSyncs(later, true)[0]).toMatchObject({ full: true, paused: 'expired' });
+});
+
+it('does not let an old token failure pause the replacement saved during the pull', async () => {
+  const fetch = vi.spyOn(adapters.ibkr, 'fetchRaw').mockImplementationOnce(async () => {
+    patchBrokerSource(stored, Object.keys(stored.broker_sources!)[0], { token: 'new-value' });
+    revision++;
+    throw new FlexHttpError('1012', 'old access');
+  }).mockResolvedValueOnce({ kind: 'xml', body: Buffer.from(emptyReport) });
+  await expect(syncBrokerAccount({ state: structuredClone(stored), revision }, id)).rejects.toThrow();
+  expect(publicBrokerAccounts(stored).connections[0].sync_pause).toBeUndefined();
+  await retryBrokerSyncs();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][0].token).toBe('new-value');
+  expect(publicBrokerAccounts(stored).connections[0].status).toBe('verified');
+});
+
+it('keeps a credential pause across a failed status write, a stale scan and an explicit account disable', async () => {
+  const snapshot = { state: structuredClone(stored), revision };
+  const fetch = vi.spyOn(adapters.ibkr, 'fetchRaw').mockRejectedValueOnce(new FlexHttpError('1015', 'rejected'))
+    .mockResolvedValueOnce({ kind: 'xml', body: Buffer.from(emptyReport) });
+  mocks.save.mockRejectedValueOnce(new Error('State unavailable'));
+  await expect(syncBrokerAccount(snapshot, id, undefined, 'scheduled', true)).rejects.toThrow('State unavailable');
+  await expect(syncBrokerAccount(snapshot, id, undefined, 'scheduled')).rejects.toThrow('Sync paused');
+  patchBrokerAccount(stored, id, { enabled: false });
+  patchBrokerSource(stored, Object.keys(stored.broker_sources!)[0], { token: 'new-value' });
+  await retryBrokerSyncs(new Date('2099-01-01'));
+  expect(fetch).toHaveBeenCalledOnce();
+  patchBrokerAccount(stored, id, { enabled: true });
+  await retryBrokerSyncs();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][1]?.history?.mode).toBe('full');
 });

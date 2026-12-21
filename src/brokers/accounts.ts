@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+import { MissingBrokerCredentials, pauseMessage, safePauseCause, syncPauseReason } from './sync-pause.js';
 import { withBrokerSyncLease } from './sync-lease.js';
 import { isInvestorRevisionConflict } from './state-conflicts.js';
-import { beginBrokerSync, finishBrokerSync, brokerSyncBinding, brokerSyncRetry, queueFullBrokerSync } from './sync-retries.js';
+import { beginBrokerSync, finishBrokerSync, pauseBrokerSync, brokerSyncPause, isAccessRevision, brokerSyncBinding, brokerSyncStatus, queueFullBrokerSync } from './sync-retries.js';
 import { refreshPortfolioAfterSync } from '../state/projection-events.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -100,7 +102,7 @@ function parseSource(id: string, raw: unknown): BrokerAccessSource {
 }
 function parseConnection(id: string, raw: unknown, sources: Record<string, BrokerAccessSource>): BrokerAccountConnection {
   const o = record(raw, `broker_connections.${id}`);
-  const allowed = new Set(['broker_id', 'source_id', 'label', 'account_id', 'channel', 'enabled', 'config', 'last_sync', 'metrics', 'sync_schedule']);
+  const allowed = new Set(['broker_id', 'source_id', 'label', 'account_id', 'channel', 'enabled', 'config', 'access_revision', 'last_sync', 'metrics', 'sync_schedule']);
   if (Object.keys(o).some(k => !allowed.has(k))) throw new Error(`broker_connections.${id} has unknown fields.`);
   const broker_id = nonempty(o.broker_id, 'broker_id');
   const def = getBrokerConnector(broker_id);
@@ -113,6 +115,10 @@ function parseConnection(id: string, raw: unknown, sources: Record<string, Broke
     broker_id, source_id, label: nonempty(o.label, 'label'), channel,
     enabled: o.enabled, config: validateValues(o.config, def, 'connection'),
   };
+  if (o.access_revision !== undefined) {
+    if (!isAccessRevision(o.access_revision)) throw new Error('Invalid access revision.');
+    conn.access_revision = o.access_revision;
+  }
   if (o.account_id != null) conn.account_id = nonempty(o.account_id, 'account_id');
   const accountField = ACCOUNT_FIELD[broker_id];
   if (accountField && conn.account_id && conn.config[accountField] !== conn.account_id) {
@@ -176,6 +182,7 @@ export function readBrokerAccountModel(state: InvestorState): BrokerAccountModel
       const accountField = ACCOUNT_FIELD[id];
       if (accountField && config[accountField]) conn.account_id = config[accountField];
       // Last sync is a suggestion, not an authoritative binding for IBKR.
+      if (previous.access_revision) conn.access_revision = previous.access_revision;
       if (previous.last_sync) conn.last_sync = previous.last_sync;
       if (previous.metrics) conn.metrics = previous.metrics;
       connections[id] = conn;
@@ -258,14 +265,15 @@ export function publicBrokerAccounts(state: InvestorState) {
       const credentials = combinedCredentials(model, conn);
       const secrets = def.credentialFields.filter(f => f.type === 'secret')
         .map(f => credentials[f.id]).filter((v): v is string => !!v);
-      const retry = conn.enabled ? brokerSyncRetry(state.user.id, id, brokerSyncBinding(conn)) : null;
-      const status = !conn.enabled ? 'paused' : !requiredComplete(def, credentials) || !conn.account_id
+      const { pause, retry } = conn.enabled
+        ? brokerSyncStatus(state.user.id, id, brokerSyncBinding(conn), conn.access_revision) : { retry: null };
+      const status = !conn.enabled || pause ? 'paused' : !requiredComplete(def, credentials) || !conn.account_id
         ? 'needs_setup' : conn.last_sync?.ok === false ? retry ? 'retrying' : 'error' : conn.last_sync?.ok === true ? 'verified' : 'ready';
       return {
         id, broker_id: conn.broker_id, source_id: conn.source_id, label: conn.label,
         account_id: conn.account_id ?? null, channel: conn.channel, enabled: conn.enabled,
         account_binding_editable: canRebind(state, conn),
-        status, sync_retry: retry, config: Object.fromEntries(def.credentialFields.filter(f => configFields(def.id).has(f.id))
+        status, ...(pause && { sync_pause: pause }), sync_retry: retry, config: Object.fromEntries(def.credentialFields.filter(f => configFields(def.id).has(f.id))
           .map(f => [f.id, publicValue(conn.config[f.id], f.type === 'secret')])),
         last_sync: conn.last_sync ? { ...conn.last_sync,
           ...(conn.last_sync.error ? { error: redactSecrets(conn.last_sync.error, secrets) } : {}) } : null,
@@ -305,6 +313,11 @@ export function patchBrokerSource(state: InvestorState, sourceId: string, patch:
     } else {
       const v = nonempty(value, field.label);
       next[key] = field.format === 'pem' ? normalizePem(v) : v;
+    }
+  }
+  if (!isDeepStrictEqual(source.credentials, next)) {
+    for (const conn of Object.values(model.connections)) {
+      if (conn.source_id === sourceId) conn.access_revision = randomUUID();
     }
   }
   source.credentials = next;
@@ -361,6 +374,7 @@ export function patchBrokerAccount(state: InvestorState, id: string, patch: {
   }
   delete conn.sync_schedule;
   if (patch.config) {
+    const previous = { ...conn.config };
     const def = getBrokerConnector(conn.broker_id);
     const allowed = configFields(conn.broker_id);
     const accountField = ACCOUNT_FIELD[conn.broker_id];
@@ -372,6 +386,7 @@ export function patchBrokerAccount(state: InvestorState, id: string, patch: {
         delete conn.config[key];
       } else conn.config[key] = nonempty(value, key);
     }
+    if (!isDeepStrictEqual(previous, conn.config)) conn.access_revision = randomUUID();
   }
   persistBrokerAccountModel(state, model);
 }
@@ -427,10 +442,12 @@ export async function readBrokerPositionSnapshot(state: InvestorState, connectio
 }
 
 async function fetchStatements(model: BrokerAccountModel, conn: BrokerAccountConnection, connectionId: string, slug: string, transport?: AdapterTransport,
-  onRaw?: (body: Buffer) => void, history?: BrokerHistorySyncPlan, sourceRef?: string, retainedHistory?: import('./history.js').BrokerHistory): Promise<{ raw: Buffer; statements: BrokerStatement[]; payload:BrokerRawPayload }> {
+  onRaw?: (body: Buffer) => void, history?: BrokerHistorySyncPlan, sourceRef?: string, retainedHistory?: import('./history.js').BrokerHistory,
+  intent?: import('./sync-retries.js').BrokerSyncIntent): Promise<{ raw: Buffer; statements: BrokerStatement[]; payload:BrokerRawPayload }> {
   const adapter = getBrokerAdapter(conn.broker_id);
   const raw = await adapter.fetchRaw(combinedCredentials(model, conn), { ...(transport ? { transport } : {}), ...(history ? { history } : {}), accountId:conn.account_id,channel:conn.channel,retainedHistory });
   onRaw?.(raw.body);
+  if (intent && raw.historyDeferred?.pause) pauseBrokerSync(intent, raw.historyDeferred.pause);
   if (conn.account_id && sourceRef) await captureFetchedBrokerActivity(slug,
     {brokerId:conn.broker_id,channel:conn.channel,accountId:conn.account_id},raw,sourceRef);
   const parser = adapter.usesCsvTables ? loadBrokerParserSpec(slug, conn.broker_id,
@@ -530,7 +547,7 @@ export async function syncBrokerAccount(snapshot: InvestorSnapshot, id: string, 
     if(full && conn && error instanceof Error && error.message==='Sync already in progress.') {
       const binding = brokerSyncBinding(conn);
       queueFullBrokerSync(snapshot.state.user.id, id, binding);
-      await publishBrokerRetryMetadata(snapshot.state.user.id, id, binding);
+      await publishBrokerRetryMetadata(snapshot.state.user.id, id, binding, conn.access_revision);
     }
     throw error;
   }
@@ -547,7 +564,13 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
   const before = captureBrokerSyncSnapshot(state, conn.channel);
   const key = `${state.user.id}:${id}`;
   if (inflight.has(key)) throw new Error('Sync already in progress.');
-  const intent = beginBrokerSync(state.user.id, id, brokerSyncBinding(conn), full);
+  // Check again under the connection lease. A scheduled batch can have
+  // selected this account just before another worker paused it.
+  if (trigger === 'scheduled') {
+    const pause = brokerSyncPause(state.user.id, id, conn);
+    if (pause) throw new Error(pause);
+  }
+  const intent = beginBrokerSync(state.user.id, id, brokerSyncBinding(conn), full, new Date(), conn.access_revision);
   full = intent.full;
   inflight.add(key);
   let complete = false;
@@ -562,9 +585,9 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
     try {
       if (!conn.enabled) throw new Error('Broker connection is paused.');
       if (!conn.account_id) throw new Error('Broker account binding is required.');
-      if (!requiredComplete(def, credentials)) throw new Error('Required broker fields are incomplete.');
+      if (!requiredComplete(def, credentials)) throw new MissingBrokerCredentials('Required broker fields are incomplete.');
       const history = planBrokerHistorySync(state.broker_history?.[conn.channel], conn.account_id, new Date(), full);
-      const fetched = await fetchStatements(model, conn, id, state.user.id, transport, body => { raw = body; }, history, `sync:${syncId}`, state.broker_history?.[conn.channel]);
+      const fetched = await fetchStatements(model, conn, id, state.user.id, transport, body => { raw = body; }, history, `sync:${syncId}`, state.broker_history?.[conn.channel], intent);
       raw = fetched.raw;
       let statement = fetched.statements.find(s => s.account_id === conn.account_id);
       if (!statement) throw new Error(`Broker statement account mismatch: expected ${conn.account_id}.`);
@@ -580,7 +603,7 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
       const selected = latestModel.connections[id];
       if (!selected?.enabled || selected.broker_id !== conn.broker_id ||
           selected.channel !== conn.channel || selected.account_id !== conn.account_id ||
-          selected.source_id !== conn.source_id) {
+          selected.source_id !== conn.source_id || selected.access_revision !== conn.access_revision) {
         throw new Error('Broker account connection changed during synchronization; retry.');
       }
       snapshot.state = latest.state;
@@ -600,7 +623,8 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
           ...(result.skipped.length ? { not_imported: result.skipped.map(formatBrokerSkip) } : {}) };
         persistBrokerAccountModel(state, current);
       }, { brokerId: conn.broker_id, channel: conn.channel },
-      { syncId, observedAt: fetched.payload.meta?.snapshot_at ?? at, rawDataId: rawId(), deferHistoryConflicts: true, historyError:fetched.payload.historyDeferred?.reason, requireCompleteSnapshot:true });
+      { syncId, observedAt: fetched.payload.meta?.snapshot_at ?? at, rawDataId: rawId(), deferHistoryConflicts: true, historyError:fetched.payload.historyDeferred?.reason,
+        syncPause: intent.paused && pauseMessage(intent.paused), requireCompleteSnapshot:true });
       break;
       } catch (error) {
         if (!isInvestorRevisionConflict(error) || attempt >= 2) throw error;
@@ -608,29 +632,31 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
       }
     } catch (error) {
       const secrets = def.credentialFields.filter(f => f.type === 'secret').map(f => credentials[f.id]).filter((v): v is string => !!v);
-      const message = redactSecrets(error instanceof Error ? error.message : String(error), secrets);
+      const reason = syncPauseReason(conn.broker_id, error);
+      if (reason) pauseBrokerSync(intent, reason);
+      const message = intent.paused ? pauseMessage(intent.paused) : redactSecrets(error instanceof Error ? error.message : String(error), secrets);
       if (raw && !archivePath) archivePath = archive(state.user.id, conn, raw, at.slice(0, 10), false, message);
       recordBrokerSyncRun(state.user.id, conn.channel, { id: syncId, at, trigger, ok: false, error: message,
         ...(rawId() ? { raw_data_id: rawId() } : {}) });
       try {
         const fresh = await loadInvestor(state.user.id);
         const current = readBrokerAccountModel(fresh.state);
-        if (current.connections[id] && brokerSyncBinding(current.connections[id]) === brokerSyncBinding(conn) &&
+        if (current.connections[id] && current.connections[id].access_revision === conn.access_revision && brokerSyncBinding(current.connections[id]) === brokerSyncBinding(conn) &&
             (!current.connections[id].last_sync?.at || current.connections[id].last_sync!.at <= at)) {
           current.connections[id].last_sync = { at, ok: false, error: message };
           persistBrokerAccountModel(fresh.state, current);
           await saveInvestor(fresh);
         }
       } finally {
-        await publishBrokerSyncFailure(state.user.id, def.displayName, conn.label, message, { retryScheduled: true });
+        await publishBrokerSyncFailure(state.user.id, def.displayName, conn.label, message, { retryScheduled: !intent.paused });
       }
-      throw new BrokerAccountSyncFailure(message, syncId, error);
+      throw new BrokerAccountSyncFailure(message, syncId, reason ? safePauseCause(error) : error);
     }
     recordBrokerSyncRun(state.user.id, conn.channel, { id: syncId, at, trigger, ok: true, as_of: applied.asOf,
       account_id: applied.accountId, lots_upserted: applied.lotsUpserted, lots_removed: applied.lotsRemoved,
       ...(rawId() ? { raw_data_id: rawId() } : {}) });
     applied.archivePath = archivePath;
-    complete = !applied.deferred?.length && (applied.historyReconciliationDeferred === true || !applied.skipped.some(s => s.reason === HISTORY_PENDING_REASON));
+    complete = !intent.paused && !applied.deferred?.length && (applied.historyReconciliationDeferred === true || !applied.skipped.some(s => s.reason === HISTORY_PENDING_REASON));
     finishBrokerSync(intent, complete);
     try {
       await publishBrokerSyncSuccess(state.user.id, state.user.admin === true,
@@ -644,6 +670,6 @@ async function syncBrokerAccountUnlocked(snapshot: InvestorSnapshot, id: string,
   } finally {
     inflight.delete(key);
     finishBrokerSync(intent, complete);
-    await publishBrokerRetryMetadata(intent.userId, intent.connectionId, intent.binding);
+    await publishBrokerRetryMetadata(intent.userId, intent.connectionId, intent.binding, intent.accessRevision);
   }
 }

@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { captureFetchedBrokerActivity } from './activity-store.js';
 import { withBrokerSyncLease } from './sync-lease.js';
 import { isInvestorRevisionConflict } from './state-conflicts.js';
-import { beginBrokerSync, finishBrokerSync, brokerSyncBinding, queueFullBrokerSync } from './sync-retries.js';
+import { pauseMessage, syncPauseReason } from './sync-pause.js';
+import { beginBrokerSync, finishBrokerSync, isAccessRevision, brokerSyncPause, pauseBrokerSync, brokerSyncBinding, queueFullBrokerSync } from './sync-retries.js';
 import { relative, join } from 'node:path';
 import { resolveDataRoot } from 'utarus';
 import { refreshPortfolioAfterSync } from '../state/projection-events.js';
@@ -222,7 +223,7 @@ export function parseLastSync(raw: unknown, ctx: string): BrokerConnectionLastSy
 function parseStoredConnection(id: string, raw: unknown): BrokerConnection {
   const def = getBrokerConnector(id);
   const o = asRecord(raw, `broker_connections.${id}`);
-  const allowedKeys = new Set(['enabled', 'credentials', 'last_sync', 'metrics']);
+  const allowedKeys = new Set(['enabled', 'credentials', 'access_revision', 'last_sync', 'metrics']);
   for (const k of Object.keys(o)) {
     if (!allowedKeys.has(k)) {
       throw new Error(`broker_connections.${id}: unknown field "${k}".`);
@@ -247,6 +248,10 @@ function parseStoredConnection(id: string, raw: unknown): BrokerConnection {
     credentials[key] = val.trim();
   }
   const conn: BrokerConnection = { enabled: o.enabled, credentials };
+  if (o.access_revision !== undefined) {
+    if (!isAccessRevision(o.access_revision)) throw new Error('Invalid access revision.');
+    conn.access_revision = o.access_revision;
+  }
   if (o.last_sync != null) {
     conn.last_sync = parseLastSync(o.last_sync, `broker_connections.${id}.last_sync`);
   }
@@ -448,6 +453,7 @@ export function patchBrokerConnection(
     enabled,
     credentials: nextCreds,
   };
+  if (existing) next.access_revision = isDeepStrictEqual(existing.credentials, nextCreds) ? existing.access_revision : randomUUID();
   if (existing?.last_sync) next.last_sync = existing.last_sync;
   if (existing?.metrics) next.metrics = existing.metrics;
   map[id] = next;
@@ -508,7 +514,7 @@ function writeLastSync(
 export async function syncBrokerConnection(
   snapshot: InvestorSnapshot,
   id: string,
-  opts?: { transport?: AdapterTransport; full?:boolean },
+  opts?: { transport?: AdapterTransport; full?:boolean; scheduled?: boolean },
 ): Promise<{ view: PublicConnectorView; applied: BrokerApplyResult; aggregation?: { status: 'ready' | 'pending' | 'failed' } }> {
   try { return await withBrokerSyncLease(snapshot.state.user.id,id,()=>syncBrokerConnectionUnlocked(snapshot,id,opts)); }
   catch(error) {
@@ -524,7 +530,7 @@ export async function syncBrokerConnection(
 async function syncBrokerConnectionUnlocked(
   snapshot: InvestorSnapshot,
   id: string,
-  opts?: { transport?: AdapterTransport; full?:boolean },
+  opts?: { transport?: AdapterTransport; full?:boolean; scheduled?: boolean },
 ): Promise<{ view: PublicConnectorView; applied: BrokerApplyResult; aggregation?: { status: 'ready' | 'pending' | 'failed' } }> {
   let { state } = snapshot;
   let intent: ReturnType<typeof beginBrokerSync> | undefined;
@@ -544,7 +550,12 @@ async function syncBrokerConnectionUnlocked(
       .filter(([fid]) => def.credentialFields.find((f) => f.id === fid)?.type === 'secret')
       .map(([, v]) => v);
     const {readBrokerAccountModel} = await import('./accounts.js');
-    intent = beginBrokerSync(slug,id,brokerSyncBinding(readBrokerAccountModel(state).connections[id]),opts?.full===true);
+    const selected = readBrokerAccountModel(state).connections[id];
+    if (opts?.scheduled) {
+      const pause = brokerSyncPause(slug, id, selected);
+      if (pause) throw new Error(pause);
+    }
+    intent = beginBrokerSync(slug, id, brokerSyncBinding(selected), opts?.full === true, new Date(), conn.access_revision);
     const adapter = getBrokerAdapter(id);
     let raw: BrokerRawPayload;
     let statement: BrokerStatement;
@@ -553,6 +564,7 @@ async function syncBrokerConnectionUnlocked(
       const previousHistory = state.broker_history?.[def.channel];
       const accountId = conn.last_sync?.account_id ?? conn.credentials.acc_id ?? conn.credentials.account ?? conn.credentials.account_id ?? previousHistory?.account_id ?? '';
       raw = await adapter.fetchRaw(conn.credentials, { ...opts, accountId:accountId||undefined,channel:def.channel, history: planBrokerHistorySync(previousHistory, accountId, new Date(), intent.full), retainedHistory:previousHistory });
+      if (raw.historyDeferred?.pause) pauseBrokerSync(intent, raw.historyDeferred.pause);
       try {
         if (accountId) {
           await captureFetchedBrokerActivity(slug,{brokerId:id,channel:def.channel,accountId},raw,`sync:${randomUUID()}`);
@@ -571,9 +583,12 @@ async function syncBrokerConnectionUnlocked(
         throw new Error(`${message}. Raw statement archived at ${triage.rawPath}.`);
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const reason = syncPauseReason(id, error);
+      if (reason) pauseBrokerSync(intent, reason);
+      const message = intent.paused ? pauseMessage(intent.paused) : error instanceof Error ? error.message : String(error);
       writeLastSync(state, id, { at, ok: false, error: message }, secrets);
       await saveInvestor(snapshot);
+      if (intent.paused) throw new Error(message);
       throw error;
     }
     statement=attachFetchedHistory(raw,statement);
@@ -598,12 +613,13 @@ async function syncBrokerConnectionUnlocked(
         account_id: result.accountId, lots_upserted: result.lotsUpserted, lots_removed: result.lotsRemoved };
       if (result.skipped.length) last_sync.not_imported = result.skipped.map(formatBrokerSkip);
       writeLastSync(state, id, last_sync, secrets);
-    }, undefined, {observedAt:raw.meta?.snapshot_at ?? at,rawDataId:relative(join(resolveDataRoot(),'drive',slug),archivePath).replaceAll('\\','/'),deferHistoryConflicts:true,historyError:raw.historyDeferred?.reason,requireCompleteSnapshot:true});
+    }, undefined, {observedAt:raw.meta?.snapshot_at ?? at,rawDataId:relative(join(resolveDataRoot(),'drive',slug),archivePath).replaceAll('\\','/'),deferHistoryConflicts:true,historyError:raw.historyDeferred?.reason,
+      syncPause: intent.paused && pauseMessage(intent.paused), requireCompleteSnapshot:true});
       break;
       } catch(error) { if(!isInvestorRevisionConflict(error)||attempt>=2)throw error; }
     }
     applied.archivePath = archivePath;
-    complete = !applied.deferred?.length && (applied.historyReconciliationDeferred === true || !applied.skipped.some(s=>s.reason===HISTORY_PENDING_REASON));
+    complete = !intent.paused && !applied.deferred?.length && (applied.historyReconciliationDeferred === true || !applied.skipped.some(s=>s.reason===HISTORY_PENDING_REASON));
     finishBrokerSync(intent,complete);
     try {
       await publishBrokerSyncSuccess(slug, state.user.admin === true,
@@ -621,7 +637,11 @@ async function syncBrokerConnectionUnlocked(
     throw error;
   } finally {
     inflight.delete(key);
-    if(intent)finishBrokerSync(intent,complete);
+    if (intent) {
+      finishBrokerSync(intent, complete);
+      const { publishBrokerRetryMetadata } = await import('./connection-metadata.js');
+      await publishBrokerRetryMetadata(slug, id, intent.binding, intent.accessRevision);
+    }
   }
 }
 
@@ -642,6 +662,7 @@ export function writeIbkrConnectionFromTool(state: InvestorState, cfg: IbkrFlexC
     enabled: true,
     credentials,
   };
+  if (prev) next.access_revision = isDeepStrictEqual(prev.credentials, credentials) ? prev.access_revision : randomUUID();
   if (prev?.last_sync) next.last_sync = prev.last_sync;
   if (prev?.metrics) next.metrics = prev.metrics;
   map.ibkr = next;

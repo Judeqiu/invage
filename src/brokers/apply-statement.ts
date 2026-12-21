@@ -151,7 +151,7 @@ export async function applyBrokerStatement(
   _raw?: Buffer,
   beforeSave?: (result: BrokerApplyResult) => void,
   connection?: { brokerId: string; channel: string },
-  observation?: { syncId?: string; observedAt?: string; rawDataId?: string; deferHistoryConflicts?: boolean; historyError?: string; requireCompleteSnapshot?: boolean },
+  observation?: { syncId?: string; observedAt?: string; rawDataId?: string; deferHistoryConflicts?: boolean; historyError?: string; syncPause?: string; requireCompleteSnapshot?: boolean },
 ): Promise<BrokerApplyResult> {
   const { state } = snapshot;
   if (state.broker_sources && !connection) throw new Error('Account connection ID and channel are required for broker apply.');
@@ -278,10 +278,12 @@ export async function applyBrokerStatement(
     removed,
     not_imported: doc.skipped.length,
   });
+  const syncPause = observation?.syncPause;
+  const retryNote = syncPause ? '' : ' Automatic retry is queued.';
   const retentionNotes: BrokerApplyResult['skipped'] = [];
   if (keepCash) retentionNotes.push({kind:'event',reason:priorCash.length
-    ? `Cash update deferred. Retained cash dates: ${priorCash.map(row => `${row.currency} ${row.updated_at}`).join('; ')}. Automatic retry is queued.`
-    : 'Cash update deferred. No previous verified cash balance is available; cash remains unknown. Automatic retry is queued.'});
+    ? `Cash update deferred. Retained cash dates: ${priorCash.map(row => `${row.currency} ${row.updated_at}`).join('; ')}.${retryNote}`
+    : `Cash update deferred. No previous verified cash balance is available; cash remains unknown.${retryNote}`});
   else if (deferred.includes('cash')) {
     const retained = priorCash.filter(row => !updatingCash.has(row.currency));
     const missing = [...new Set(doc.skipped.filter(skip => skip.defer === 'cash').map(skip => skip.currency!))]
@@ -292,8 +294,8 @@ export async function applyBrokerStatement(
       ' Unavailable cash will be retried at the next sync.'});
   }
   if (keepPositions) retentionNotes.push({kind:'event',reason:priorPositionDate
-    ? `Position update deferred. Retained positions are from ${priorPositionDate}; they are not a current snapshot. Automatic retry is queued.`
-    : 'Position update deferred. No previous verified position snapshot is available. Automatic retry is queued.'});
+    ? `Position update deferred. Retained positions are from ${priorPositionDate}; they are not a current snapshot.${retryNote}`
+    : `Position update deferred. No previous verified position snapshot is available.${retryNote}`});
   const appliedCash = getCashes(state).filter(row => cashSlotKey(row.channel) === cashSlotKey(channel));
   const verifiedDates = [positionsAsOf, ...appliedCash.map(row => row.updated_at)].filter((date):date is string => !!date).sort();
   const result: BrokerApplyResult = {
@@ -306,7 +308,10 @@ export async function applyBrokerStatement(
     lotsRemoved: removed,
     cash: appliedCash.map(({currency,amount,settled_amount,accrued_interest}) => ({currency,amount,
       ...(settled_amount !== undefined ? {settled_amount} : {}), ...(accrued_interest !== undefined ? {accrued_interest} : {})})),
-    skipped: historyReconciliationDeferred
+    ...(syncPause && { syncPause }),
+    skipped: syncPause
+      ? [...doc.skipped.filter(s => s.reason !== HISTORY_PENDING_REASON), { kind: 'event', reason: syncPause }]
+      : historyReconciliationDeferred
       ? [...doc.skipped.filter(s => s.reason !== HISTORY_PENDING_REASON), { kind: 'event', reason: HISTORY_REVIEW_REASON }]
       : historyError && !doc.skipped.some(s=>s.reason===HISTORY_PENDING_REASON) ? [...doc.skipped, { kind: 'event', reason: HISTORY_PENDING_REASON }] : doc.skipped,
     ...(historyReconciliationDeferred ? { historyReconciliationDeferred: true as const } : {}),

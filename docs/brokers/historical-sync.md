@@ -2,9 +2,17 @@
 
 `BrokerStatement.history` and `InvestorState.broker_history[channel]` are the shared history contract. History is bound to broker, immutable custody channel and account ID. It contains all returned executions (securities and options), parent orders, order legs, coverage and explicit gaps. Decimal quantities and money stay strings. Missing multipliers, cash, currencies and fees stay null. Historical executions do not change today's cash or holdings and are not automatically realized P/L.
 
-Settings provides **Sync latest** and **Full sync** for each account. The existing sync API/tool defaults to latest; `{full_sync:true}` explicitly requests the backfill. Scheduled sync always uses latest. Latest sync uses the retained broker checkpoint with a two-day overlap, or the last two days when history is absent. Missing history and partial coverage never trigger automatic backfills. Full sync requests all available history and the current holdings/cash snapshot. Repeating Full sync safely merges existing records.
+Settings provides **Sync latest** and **Full sync** for each account. The existing sync API/tool defaults to latest; `{full_sync:true}` explicitly requests the backfill. Scheduled sync defaults to latest and preserves any outstanding Full sync request. Latest sync uses the retained broker checkpoint with a two-day overlap, or the last two days when history is absent. Missing history and partial coverage never trigger automatic backfills. Full sync requests all available history and the current holdings/cash snapshot. Repeating Full sync safely merges existing records.
 
 `historical_imported` records the explicit full import independently of completeness. A successful import can still have expired-contract metadata, unavailable years, fee or unsupported-endpoint gaps. Latest sync retains those gaps and all previously fetched records. `full_history_synced` continues to describe complete coverage, not whether the button was used. Failed pages do not advance a checkpoint; conflicting execution economics abort the apply. Decimal-equivalent duplicates merge by account-scoped ID. Historical snapshots never replace current holdings: the common apply path uses only the fresh snapshot and atomically persists validated history with the investor revision.
+
+## Pausing and resuming sync
+
+When the broker reports an expired or invalid token, automatic pulls for that connection pause. **Sync brokers** and **Settings → Brokers** show the reason. Open **Manage → Access**, replace the credentials and select **Save access**. For an invalid Flex query, correct it under **Account settings** and select **Save account**. The scheduler picks up the pending work on its next scan. An unchanged save keeps the pause in place. A manually disabled account stays disabled.
+
+The pause applies to automatic retries and daily runs. Explicit manual sync remains available to check a fix made at the broker. Pending Full sync requests survive restarts. When the broker rejects a history request after returning a valid current snapshot, the current data can still be saved while history waits at its previous checkpoint. Other accounts continue to sync. A daily batch with a missing account cannot publish a complete snapshot.
+
+The classification in `src/brokers/sync-pause.ts` uses broker-specific protocol codes. Timeouts, rate limits and ambiguous failures keep the existing retry behavior. A bare HTTP 401 does not prove token expiry. The durable retry record stores the reason code and an opaque access revision. It never needs the secret or a hash of it.
 
 ## Tiger, Webull, IBKR and Futubull
 

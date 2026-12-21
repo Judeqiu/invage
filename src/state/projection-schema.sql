@@ -37,7 +37,7 @@ DECLARE
   fingerprint text;
   settings jsonb;
 BEGIN
-  SELECT jsonb_object_agg(key, value - 'sync_schedule') INTO connections
+  SELECT jsonb_object_agg(key, value - 'sync_schedule' - 'access_revision') INTO connections
   FROM jsonb_each(COALESCE(NULLIF(source -> 'broker_connections', 'null'::jsonb), '{}'::jsonb));
   fingerprint := encode(sha256(convert_to(jsonb_build_array(
     source -> 'portfolio', source -> 'cash', source -> 'deposits', source -> 'treasury',

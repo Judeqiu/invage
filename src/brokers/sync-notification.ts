@@ -43,6 +43,7 @@ export function captureBrokerSyncSnapshot(state: InvestorState, channel: string)
 }
 
 export interface BrokerSyncFacts {
+  syncPause?: string;
   deferred_snapshot?: Array<'cash'|'positions'>;
   broker: string;
   account: string;
@@ -89,6 +90,7 @@ export function brokerSyncFacts(broker: string, account: string, before: BrokerS
     cash.push(`${currency} ${oldValue === undefined ? 'previously unrecorded' : formatNumber(oldValue)} → ${newValue === undefined ? 'not reported' : formatNumber(newValue)}`);
   }
   return { broker, account: account.slice(0, 80), as_of: applied.asOf,
+    ...(applied.syncPause && { syncPause: applied.syncPause }),
     ...(applied.deferred?.length ? {deferred_snapshot:applied.deferred} : {}),
     initial: !hadPreviousSync && !Object.keys(before.positions).length && !Object.keys(before.cash).length,
     positions_total: Object.keys(after.positions).length,
@@ -174,13 +176,13 @@ export async function withBrokerSyncBatchNotifications<T>(notice: BrokerSyncBatc
   catch (error) { notice.error ??= 'The broker sync batch could not finish.'; throw error; }
   finally {
     if (notice.accounts.length || collected.successes.length || collected.failures.length) {
-      const failed = !!notice.error || notice.accounts.some(account => account.status !== 'succeeded') ||
+      const failed = !!notice.error || collected.successes.some(facts => facts.syncPause) || notice.accounts.some(account => account.status !== 'succeeded') ||
         collected.failures.length > 0 || notice.calculationStatus === 'failed';
       const historyReview = collected.successes.some(facts => facts.coverage_notes?.includes(HISTORY_REVIEW_REASON));
       const historyPending = collected.successes.some(facts => facts.coverage_notes?.includes(HISTORY_PENDING_REASON));
       const snapshotDeferred = collected.successes.some(facts => facts.deferred_snapshot?.length);
       const pending = snapshotDeferred || notice.calculationStatus === 'pending' || historyReview || historyPending;
-      const lines = notice.accounts.map(account => `${account.label}: ${account.status === 'succeeded' ? snapshotDeferred ? 'processed; see data notes' : 'synced' : account.status === 'failed' ? 'failed' : 'not synced'}.`);
+      const lines = notice.accounts.map(account => `${account.label}: ${account.status === 'succeeded' ? snapshotDeferred ? 'processed; see data notes' : 'synced' : account.status === 'failed' ? 'failed' : account.status === 'paused' ? 'paused' : 'not synced'}.`);
       lines.unshift(`${notice.accounts.filter(account => account.status === 'succeeded').length} of ${notice.accounts.length} accounts ${snapshotDeferred ? 'processed; some snapshot data was retained' : 'synced'}.`);
       lines.push(...collected.successes.map(fallbackBrokerSyncSummary), ...collected.failures);
       const notes = [...new Set(collected.successes.flatMap(facts => (facts.coverage_notes ?? [])
@@ -190,7 +192,9 @@ export async function withBrokerSyncBatchNotifications<T>(notice: BrokerSyncBatc
       if (notice.calculationStatus === 'ready') lines.push('Portfolio aggregates updated.');
       else if (notice.calculationStatus === 'pending') lines.push('Portfolio aggregates are still being prepared.');
       if (notice.error) lines.push(notice.error);
-      if (notice.retryScheduled || snapshotDeferred) lines.push('Incomplete work is queued for automatic retry.');
+      if (notice.retryScheduled || collected.successes.some(facts => facts.deferred_snapshot?.length && !facts.syncPause)) {
+        lines.push('Incomplete work is queued for automatic retry.');
+      }
       if (notes.length) lines.push('Data notes:\n' + notes.join('\n'));
       try {
         await notify({ userId: notice.userId, title: failed || snapshotDeferred ? 'Broker sync needs attention' : historyReview ? 'Broker snapshots saved; history needs review' : pending ? 'Broker sync imported' : 'Broker sync complete',
@@ -214,13 +218,13 @@ export async function publishBrokerSyncSuccess(slug: string, isAdmin: boolean, f
   const historyReview = notes.includes(HISTORY_REVIEW_REASON);
   const historyPending = historyReview || notes.includes(HISTORY_PENDING_REASON);
   const snapshotDeferred = !!facts.deferred_snapshot?.length;
-  try { if (!snapshotDeferred) summary = await deps.summarize(slug, isAdmin, summaryFacts); }
+  try { if (!snapshotDeferred && !facts.syncPause) summary = await deps.summarize(slug, isAdmin, summaryFacts); }
   catch (error) { console.warn('[broker/sync-notification] LLM fallback:', error instanceof Error ? error.message : String(error)); }
   try {
-    await deps.notify({ userId: slug, title: snapshotDeferred ? `${facts.broker} sync needs attention` : historyReview ? `${facts.broker} snapshot saved; history needs review`
+    await deps.notify({ userId: slug, title: facts.syncPause ? `${facts.broker} sync paused` : snapshotDeferred ? `${facts.broker} sync needs attention` : historyReview ? `${facts.broker} snapshot saved; history needs review`
       : historyPending ? `${facts.broker} snapshot saved; history pending` : `${facts.broker} sync complete`,
       body: summary + (notes.length ? `\n\nData notes:\n${notes.join('\n')}` : ''),
-      source: 'system', severity: snapshotDeferred || historyReview ? 'medium' : 'info', status_hint: snapshotDeferred || historyPending ? undefined : 'success', href: '/settings/brokers' });
+      source: 'system', severity: facts.syncPause || snapshotDeferred || historyReview ? 'medium' : 'info', status_hint: facts.syncPause || snapshotDeferred || historyPending ? undefined : 'success', href: '/settings/brokers' });
   } catch (error) { console.error('[broker/sync-notification] publish failed:', error); }
 }
 

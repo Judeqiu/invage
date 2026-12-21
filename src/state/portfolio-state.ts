@@ -281,6 +281,7 @@ export interface BrokerConnectionMetrics {
 }
 
 export interface BrokerConnection {
+  access_revision?: string;
   enabled: boolean;
   credentials: Record<string, string>;
   last_sync?: BrokerConnectionLastSync;
@@ -296,6 +297,7 @@ export interface BrokerAccessSource {
 
 /** One brokerage account and one immutable custody channel. */
 export interface BrokerAccountConnection {
+  access_revision?: string;
   broker_id: string;
   source_id: string;
   label: string;
